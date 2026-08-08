@@ -69,7 +69,11 @@ logger = logging.getLogger(__name__)
 
 
 def is_codex_file(file_path: str) -> bool:
-    """Check if a file is a valid codex file based on extension."""
+    """Check if a file is named like a full codex document.
+
+    This answers a naming question only. It is deliberately NOT the gate for
+    include resolution -- see is_includable_file().
+    """
     path = Path(file_path)
     name_lower = path.name.lower()
     return (
@@ -78,6 +82,36 @@ def is_codex_file(file_path: str) -> bool:
         name_lower.endswith('.codex.json') or
         name_lower.endswith('.codex')
     )
+
+
+# Mirrors the include pattern in codex-v1.3.schema.json:
+#   ^(\.{0,2}/|/).+\.(codex\.)?(yaml|yml|json|md)$
+# The schema makes the ".codex." infix OPTIONAL and explicitly permits .md,
+# because Markdown with frontmatter is Codex Lite -- a first-class codex
+# representation. Gating includes on is_codex_file() silently rejected both.
+INCLUDABLE_SUFFIXES = (
+    '.codex.yaml',
+    '.codex.yml',
+    '.codex.json',
+    '.codex',
+    '.yaml',
+    '.yml',
+    '.json',
+    '.md',
+)
+
+
+def is_includable_file(file_path: str) -> bool:
+    """Check whether a file may be the target of an include directive.
+
+    Keep this in step with the include pattern in codex-v1.3.schema.json.
+    """
+    return Path(file_path).name.lower().endswith(INCLUDABLE_SUFFIXES)
+
+
+def is_markdown_file(file_path: str) -> bool:
+    """Check if a file is Markdown (Codex Lite)."""
+    return Path(file_path).name.lower().endswith('.md')
 
 
 class CodexImploder:
@@ -318,18 +352,17 @@ class CodexImploder:
             self.errors.append(f"Include file not found: {full_path}")
             return None
 
-        # Validate it's a codex file
-        if not is_codex_file(str(full_path)):
-            self.errors.append(f"Include is not a valid codex file: {full_path}")
+        # Validate it's an includable document
+        if not is_includable_file(str(full_path)):
+            self.errors.append(
+                f"Include target is not a codex or Markdown document: {full_path} "
+                f"(expected one of: {', '.join(INCLUDABLE_SUFFIXES)})"
+            )
             return None
 
         # Read and parse the file
         try:
-            with open(full_path, 'r', encoding='utf-8') as f:
-                if full_path.suffix.lower() == '.json':
-                    included_data = json.load(f)
-                else:
-                    included_data = yaml.safe_load(f)
+            included_data = self._load_include(full_path)
         except Exception as e:
             self.errors.append(f"Failed to parse include file \"{full_path}\": {e}")
             return None
@@ -351,6 +384,32 @@ class CodexImploder:
             )
 
         return entity_data
+
+    def _load_include(self, full_path: Path) -> Dict[str, Any]:
+        """Read an include target into codex data, by document kind.
+
+        Markdown is Codex Lite and goes through the Markdown converter. It must
+        never reach the YAML parser: a prose line such as "Note: this" parses
+        as a mapping, which would silently turn body text into structure.
+        """
+        content = full_path.read_text(encoding='utf-8')
+        path_str = str(full_path)
+
+        if is_markdown_file(path_str):
+            # Sibling script; importable whether or not this module was run
+            # from its own directory.
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from convert_format import CodexMarkdownConverter
+            codex_data, _warnings = CodexMarkdownConverter().convert_markdown_to_codex(
+                content, full_path.name
+            )
+            return codex_data
+
+        if path_str.lower().endswith('.json'):
+            return json.loads(content)
+
+        return yaml.safe_load(content)
+
 
     def _extract_entity_data(self, included_data: Dict[str, Any]) -> Dict[str, Any]:
         """Extract entity data from included file, removing standalone metadata."""

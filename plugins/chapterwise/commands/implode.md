@@ -17,7 +17,7 @@ Resolve `include:` directives in a codex file, reading the referenced files and 
 ## When to Apply
 
 Apply this command when the user asks to:
-- Merge included codex files back into a single parent document
+- Merge included codex and Markdown files back into a single parent document
 - Consolidate modular files for distribution or archival
 - Resolve `include:` directives by inlining their content
 
@@ -44,6 +44,11 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --delete
 
 1. **Reads** the input codex file
 2. **Finds** all `include:` directives in the children array
+
+Include targets may be full codex documents (`.codex.yaml`/`.yml`/`.json`), bare
+`.yaml`/`.yml`/`.json` codex documents, or Markdown (`.md`). Markdown with YAML
+frontmatter is Codex Lite: its frontmatter becomes codex fields and its prose
+becomes `body`. Markdown is never run through the YAML parser.
 3. **Reads** each referenced file
 4. **Merges** their content back into the parent (removing standalone metadata)
 5. **Optionally deletes** the source files after merge

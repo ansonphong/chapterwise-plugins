@@ -220,7 +220,7 @@
         },
         "include": {
           "type": "string",
-          "description": "V1.3 - path to an external file supplying this section's content",
+          "description": "V1.3 - path to an external file supplying this section's content: codex, Markdown (Codex Lite), diagram (.mermaid/.mmd), or spreadsheet (.csv/.xlsx/.spreadsheet.yaml)",
           "pattern": "^(\\.{0,2}/|/).+\\.(codex\\.)?(yaml|yml|json|md|mermaid|mmd|csv|xlsx)$"
         },
         "attributes": {
@@ -233,7 +233,7 @@
     },
     "includeDirective": {
       "type": "object",
-      "description": "Reference to an external file. V1.3 extends resolution beyond codex documents to diagram (.mermaid, .mmd) and spreadsheet (.csv, .xlsx, .spreadsheet.yaml) sources.",
+      "description": "Reference to an external file. Targets may be full codex documents (.codex.yaml/.yml/.json), bare .yaml/.yml/.json codex documents, or Markdown (.md) -- Markdown with YAML frontmatter is Codex Lite, a first-class codex representation, and resolves through the Markdown converter rather than the YAML parser. V1.3 extends resolution further to diagram (.mermaid, .mmd) and spreadsheet (.csv, .xlsx, .spreadsheet.yaml) sources.",
       "properties": {
         "include": {
           "type": "string",
@@ -376,7 +376,7 @@
         },
         "include": {
           "type": "string",
-          "description": "Path to external codex file to include",
+          "description": "Path to an external document to include: a codex file (.codex.yaml/.yml/.json), a bare .yaml/.yml/.json codex document, or Markdown (.md) as Codex Lite",
           "pattern": "^(\\.{0,2}/|/).+\\.(codex\\.)?(yaml|yml|json|md)$"
         },
         "image": {

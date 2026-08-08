@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.11.0] - 2026-08-08
+
+### Fixed
+
+- **`include:` rejected Markdown, contradicting the schema.** `codex-v1.3.schema.json`
+  permits `.md` in every include pattern it defines, and Markdown with YAML
+  frontmatter is Codex Lite — a first-class codex representation with a converter
+  already shipping in `transform/markdown.py`. But include resolution gated on
+  `is_codex_file()`, which only accepts `.codex.yaml/.yml/.json/.codex`. A schema-valid
+  `include: ./chapter.md` failed with "Include is not a valid codex file", and so did a
+  bare `include: ./chapter.yaml` — the schema makes the `.codex.` infix optional and the
+  gate did not. Found when a book document could not include its own tablet Markdown.
+- **Markdown was never loaded as Markdown.** Past the gate, `_resolve_include` ran
+  `yaml.safe_load` on anything that was not `.json`. A prose line such as
+  `Note: this line` parses as a valid YAML mapping, so body text would have become
+  structure silently rather than erroring. Markdown now routes through the Markdown
+  converter and never reaches the YAML parser.
+- The same defect was present in four separate copies of the imploder —
+  `chapterwise-core`, the vendored copy in `chapterwise-app`, `chapterwise-web`, and
+  this repo's script. All four are fixed; `chapterwise-web` now imports the rules from
+  `chapterwise_core` instead of carrying its own.
+
+### Added
+
+- `is_includable_file()` and `is_markdown_file()` in `transform/implode.py`, exported
+  from `chapterwise_core.transform`. `is_codex_file()` keeps its narrower meaning —
+  "named like a full codex document" — and is no longer the include gate.
+- Regression tests in `chapterwise-core` and `chapterwise-plugins` that read the include
+  pattern out of the shipped schema and assert the gate agrees with it, so the
+  implementation cannot drift from the contract unnoticed again.
+
+### Changed
+
+- Include failures now name what was expected: "Include target is not a codex or
+  Markdown document: … (expected one of: .codex.yaml, …, .md)".
+- Schema descriptions and the `/format` and `/implode` command docs state that
+  Markdown and bare `.yaml`/`.json` documents are valid include targets.
+
 ## [2.10.2] - 2026-08-05
 
 ### Fixed

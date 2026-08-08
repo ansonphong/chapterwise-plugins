@@ -168,7 +168,7 @@ attributes:
 | Mixed sub-items | `children` with different types |
 | Side-by-side sections | `content` array with `width` |
 | Diagrams and data tables | `content` array with `type: diagram` / `type: spreadsheet` |
-| Links to other files | `include: "./path/file.codex.yaml"` |
+| Links to other files | `include: "./path/file.codex.yaml"` or `include: "./path/file.md"` |
 | External references | `external_url` or `relations` array |
 
 ---
@@ -249,8 +249,13 @@ Two `1/2` items sit side by side; three `1/3` items make a row of three.
 
 ### Include Resolution (V1.3)
 
-`include:` is no longer limited to codex documents. Inside a content array it
-also resolves:
+`include:` is no longer limited to codex documents. Markdown is a first-class
+include target everywhere — a `.md` file with YAML frontmatter is Codex Lite and
+resolves through the Markdown converter, so its frontmatter becomes codex fields
+and its prose becomes `body`. Bare `.yaml`/`.yml`/`.json` codex documents (no
+`.codex.` infix) resolve too.
+
+Inside a content array, `include:` also resolves:
 
 | Extension | Becomes |
 |-----------|---------|
@@ -420,7 +425,7 @@ tags:
 1. **Only `metadata.formatVersion` is required** - everything else optional
 2. **Use pipe `|` for multiline strings** - preserves markdown formatting
 3. **Perfect recursion** - any node can have children with same structure
-4. **Include directives** - reference files with `include: "./path/file.codex.yaml"`, or in a content array a `.mermaid`, `.csv`, `.xlsx`, or `.spreadsheet.yaml` source
+4. **Include directives** - reference files with `include: "./path/file.codex.yaml"`, `include: "./path/file.md"` (Codex Lite), a bare `.yaml`/`.json` codex document, or in a content array a `.mermaid`, `.csv`, `.xlsx`, or `.spreadsheet.yaml` source
 5. **Status doesn't inherit** - each node sets its own
 6. **Paths starting with `/`** - relative to Git repository root
 7. **Relative paths `./`** - resolved from current file's directory
