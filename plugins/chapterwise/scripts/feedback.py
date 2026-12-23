@@ -28,7 +28,7 @@ except ImportError:
 VALID_STATUSES = {'new', 'triaged', 'in_progress', 'resolved', 'wont_fix'}
 VALID_PRIORITIES = {'low', 'medium', 'high', 'critical'}
 VALID_CATEGORIES = {'bug', 'feature', 'improvement', 'analysis', 'import', 'other'}
-VALID_AREAS = {'website', 'vscode', 'desktop'}
+VALID_AREAS = {'website', 'vscode', 'desktop', 'notes'}
 
 
 def error_exit(message):
