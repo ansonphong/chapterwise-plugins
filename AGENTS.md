@@ -20,7 +20,7 @@ plugins/chapterwise/
 ├── scripts/                     # Python utilities (stdin JSON → stdout JSON)
 ├── patterns/                    # Format conversion patterns + common utilities
 ├── templates/                   # Reader HTML templates (minimal, academic)
-├── references/                  # principles.md, language-rules.md, insert specs, immersive-effects/comfort
+├── references/                  # principles.md, language-rules.md, immersive-effects/comfort
 └── schemas/                     # Codex V1.3, analysis, research, recipe schemas
 ```
 

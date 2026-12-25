@@ -37,7 +37,4 @@ Recipe schema properties: type (import/analysis/atlas/reader), version, created,
 |------|---------|
 | `principles.md` | Three core principles (LLM Judgment/User Override, Clean Defaults/Rich Options, Data Over Flare) + preference cascade + preference storage format |
 | `language-rules.md` | Progress message formula, cooking verb rules, tool usage rules, validation rules |
-| `insert-marker-format.md` | INSERT marker syntax for review workflow |
-| `insert-edge-cases.md` | Edge cases for the insert command |
-| `insert-workflows.md` | Insert command workflow documentation |
 | `atlas-section-schemas.md` | Atlas section structure definitions |

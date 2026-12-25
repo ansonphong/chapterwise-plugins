@@ -25,7 +25,7 @@ All commands are markdown files in `commands/` with YAML frontmatter defining `d
 
 | Command | Triggers | Description |
 |---------|----------|-------------|
-| `/insert` | insert into codex, insert note/scene, add to manuscript, batch insert | Insert notes by semantic location with review markers |
+| `/insert` | insert into codex, insert note/scene, add to manuscript, batch insert | Propose places for the writer's notes through the ChapterWise app; the writer says yes there |
 
 ## Codex Utilities
 

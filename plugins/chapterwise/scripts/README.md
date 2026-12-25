@@ -106,18 +106,6 @@ echo '{"genre": "literary_fiction"}' | python3 module_loader.py recommend
 ```
 Commands: `list`, `get <name>`, `courses`, `recommend`
 
-**`location_finder.py`** — Index Codex files and extract location hints
-```bash
-echo '{"path": "./manuscript/", "action": "scan"}' | python3 location_finder.py
-echo '{"file": "chapter.codex.yaml", "action": "index"}' | python3 location_finder.py
-```
-
-**`note_parser.py`** — Parse notes and separate instructions from content
-```bash
-echo '{"text": "This goes after the hyperborean incursion.\n\nNew content.", "batch": false}' | python3 note_parser.py
-```
-Output: `{"instruction": "after the hyperborean incursion", "content": "New content"}`
-
 **`auto_fixer.py`** — Auto-fix Codex V1.3 integrity issues
 ```bash
 echo '{"file": "story.codex.yaml", "dry_run": false}' | python3 auto_fixer.py
@@ -219,22 +207,12 @@ Formats: markdown (Codex Lite), yaml (.codex.yaml), json (.codex.json)
 
 ### Utility Scripts
 
-**`location_finder.py`** — Index Codex files and extract location hints
+**`make_note.py`** — Make a note in a book from a file or the clipboard, word for word
 ```bash
-python3 location_finder.py scan . --no-recursive
-python3 location_finder.py scan /path/to/project
-python3 location_finder.py index chapter1.codex.yaml
-python3 location_finder.py index story.codex.yaml --no-follow-includes
-python3 location_finder.py deep ./manuscript/  # Follow all includes
-python3 location_finder.py hints "after the hyperborean incursion"
+python3 make_note.py --book /path/to/book notes.txt
+python3 make_note.py --book /path/to/book --clipboard
 ```
-Subcommands: `scan`, `index`, `deep`, `hints`
-
-**`insert_engine.py`** — File insertion with format detection and backup
-```bash
-python3 insert_engine.py insert /path/to/file.txt --line 42
-python3 insert_engine.py find-location /path/to/file.txt --hint "after chapter 5"
-```
+Prints the id of the note, for `/insert`.
 
 **`convert_format.py`** — Convert between Codex formats
 ```bash
@@ -254,20 +232,6 @@ These scripts provide utility functions and are imported by other scripts. They 
 ```python
 from schema_validator import validate_codex, validate_analysis
 is_valid, errors = validate_codex(data)
-```
-
-**`note_parser.py`** — Parse notes and separate instructions from content
-```python
-from note_parser import NoteParser
-parser = NoteParser()
-notes = parser.parse_batch(text)
-```
-
-**`insert_engine.py`** — Core insertion engine with format detection
-```python
-from insert_engine import InsertEngine
-engine = InsertEngine(project_path)
-result = engine.insert(file_path, content, line_number)
 ```
 
 ---

@@ -38,9 +38,7 @@ All scripts live in `plugins/chapterwise/scripts/`. Three interface patterns: st
 ## Content & Metadata
 - `tag_generator.py` -- Auto-generate tags from body fields using text analysis (TF-IDF). Supports `--count`, `--min-count`.
 - `word_count.py` -- Recursively count words in body fields and update `word_count` attributes.
-- `note_parser.py` -- Parse notes, separate instructions from content, split batch files into individual notes.
-- `location_finder.py` -- Index codex files and extract semantic location hints. Subcommands: scan, index, deep, hints.
-- `insert_engine.py` -- Core insertion engine with format detection, backup creation, and INSERT markers for review.
+- `make_note.py` -- Make a note in a book from a file or the clipboard, word for word. `/insert` gives its id to the ChapterWise app.
 
 ## Interface Convention
 

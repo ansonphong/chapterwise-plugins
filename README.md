@@ -1245,73 +1245,27 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py project-dist.codex.yaml -
 
 #### `/insert`
 
-**Insert notes into a manuscript by describing where they go.**
+**Your notes go into your book, word for word, each with your yes.**
 
 ```
-/insert [instruction]
-/insert --batch notes.txt
+/insert [which notes, or where one goes]
+/insert --file notes.txt
+/insert --clipboard
 ```
 
-You wrote a note on your phone that belongs "after Elena meets Marcus." This finds that place. Two-pass semantic search: the first pass narrows the whole directory to 1–3 promising chapters using each file's title, summary, and child names; the second reads those chapters in full and returns ranked line-level candidates with confidence scores.
+`/insert` works together with the ChapterWise app for Mac. Claude reads your book and says where a note goes. ChapterWise shows you the place with the words around it. When you press **Put it here**, the app copies your own words into the chapter. Claude never writes in the chapter, so this works with AI NO TOUCH on.
 
-**Confidence determines behavior:**
+**Before the first time:** open ChapterWise, then Settings, AI apps. Turn it on, and run the line for Claude Code in Terminal.
 
-| Confidence | Behavior |
+| You say | What happens |
 |---|---|
-| 95–100% | Inserts automatically, tells you where |
-| 50–94% | Shows numbered options, you choose |
-| Below 50% | Shows what it found, asks you to specify |
+| `/insert` | Every note you pressed Insert on in ChapterWise |
+| `/insert my notes tagged storm` | Those notes, one after the other |
+| `/insert after the whirlwind starts` | The note you asked for, with your hint |
+| `/insert --file notes.txt` | The file becomes a note in your book first. A line with only `---` starts another part |
+| `/insert --clipboard` | The same, from the clipboard |
 
-| Flag | Alias | Effect |
-|---|---|---|
-| `--batch <file>` | `-b` | Multiple notes from a file |
-| `--target <dir>` | `-t` | Which directory to search |
-| `--interactive` | `-i` | Confirm each note |
-| `--clipboard` | `-c` | Read notes from the clipboard |
-| `--dry-run` | `-d` | Preview only |
-| `--accept [file]` | `-a` | Finalize pending inserts in a file |
-| `--accept-all [dir]` | | Finalize across a directory |
-| `--undo [file]` | `-u` | Restore from the most recent backup |
-| `--delimiter <str>` | | Batch note separator (default `---`) |
-| `--confidence <n>` | | Minimum confidence threshold (default `50`) |
-| `--no-backup` | | Skip the backup — dangerous |
-
-**Everything lands inside a review marker** — nothing is silently woven into your prose:
-
-```html
-<!-- INSERT
-time: 2024-01-15T10:30:00Z
-source: notepad
-instruction: "after the hyperborean incursion"
-confidence: 0.87
-matched_after: "...the hyperborean forces retreated beyond the ridge."
--->
-Elena drew her sword, the blade catching the firelight...
-<!-- /INSERT -->
-```
-
-Read them, edit them, then `--accept` to strip the markers and keep the text — or `--undo` to roll back. Backups are written to `.backups/` beside the file before any change.
-
-**Examples**
-
-```
-/insert after Elena meets Marcus for the first time
-
-She paused, recognizing something familiar in his eyes...
-```
-> Instruction from the first line, content from the rest.
-
-```
-/insert --batch notes.txt --target ./manuscript/ --dry-run
-```
-> Preview where a whole notebook of `---`-separated notes would land.
-
-```
-/insert --accept-all ./manuscript/
-```
-> Finalize every pending insert across the manuscript.
-
-**Notes** — Works with `.codex.yaml` (writes into `body:`), Codex Lite `.md` (after the frontmatter), and plain `.md` (the whole file). `--undo` only restores the most recent backup.
+A note with no clear place is not placed. Claude says why, or asks you. **Take it out** in ChapterWise puts the chapter back.
 
 ---
 

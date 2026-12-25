@@ -18,7 +18,7 @@ plugins/chapterwise/
 ├── scripts/           # 28 Python utility scripts (stdin JSON / argparse / library)
 ├── patterns/          # 7 format converters + common/ utilities
 ├── templates/         # Reader HTML templates (minimal-reader, academic-reader)
-├── references/        # principles.md, language-rules.md, insert reference docs
+├── references/        # principles.md, language-rules.md
 ├── schemas/           # recipe.schema.yaml
 └── requirements.txt   # Python deps (pyyaml, optional pymupdf/python-docx/bs4)
 schemas/               # Repo-root JSON schemas (codex-v1.3, analysis-v1.3, research-v1.3)
