@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - not released yet
+
+`/insert` works in a new way, and it needs the ChapterWise app for Mac, 0.2.3 or later.
+That is why this is a new main version. All other commands stay as they were.
+
+### Changed
+
+- **`/insert` puts your note into your book word for word, and only after your click.**
+  Claude reads the book and says where the note goes. ChapterWise shows the place with
+  your own words around it. When you press **Put it here**, the app copies the note.
+  Claude no longer writes in your chapters for this, so it works with AI NO TOUCH on.
+- `/insert` alone takes the notes that you pressed **Insert** on in ChapterWise. You can
+  also name notes, by title or tag, or say where one goes.
+- `--file` and `--clipboard` first make a note in your book, with your words unchanged.
+  A line with only `---` starts another part, and each part gets its own place.
+- Without the app, or with an app older than 0.2.3, `/insert` says what is missing and
+  changes nothing.
+
+### Removed
+
+- The older insert, which wrote into the chapter files with `INSERT` markers, and its
+  options `--batch`, `--interactive`, `--dry-run`, `--accept`, `--accept-all`, `--undo`,
+  `--target`, `--delimiter`, `--confidence` and `--no-backup`.
+- **If your book still has `INSERT` markers from it, accept or undo them before you
+  update.** This version can't do that. The words between the markers stay in your files
+  either way, and you can take the marker lines out by hand.
+
+### Fixed
+
+- `/feedback-inbox` reads reports about Notes. Before, it refused them.
+
 ## [2.11.0] - 2026-08-08
 
 ### Fixed

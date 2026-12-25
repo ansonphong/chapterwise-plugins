@@ -1253,7 +1253,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py project-dist.codex.yaml -
 /insert --clipboard
 ```
 
-`/insert` works together with the ChapterWise app for Mac. Claude reads your book and says where a note goes. ChapterWise shows you the place with the words around it. When you press **Put it here**, the app copies your own words into the chapter. Claude never writes in the chapter, so this works with AI NO TOUCH on.
+`/insert` works together with the ChapterWise app for Mac, 0.2.3 or later. Claude reads your book and says where a note goes. ChapterWise shows you the place with the words around it. When you press **Put it here**, the app copies your own words into the chapter. Claude never writes in the chapter, so this works with AI NO TOUCH on.
 
 **Before the first time:** open ChapterWise, then Settings, AI apps. Turn it on, and run the line for Claude Code in Terminal.
 
@@ -1683,7 +1683,7 @@ Per-format import dependencies, installed only if you need them:
 
 A few house rules worth knowing, since they shape how the plugin behaves:
 
-**Your files are yours.** Source manuscripts are never modified by import. Analysis writes to sibling `.analysis.json` files, never into your prose. Insert wraps everything in review markers you explicitly accept. Destructive operations back up first, to `.backups/` beside the file.
+**Your files are yours.** Source manuscripts are never modified by import. Analysis writes to sibling `.analysis.json` files, never into your prose. `/insert` changes no file of your manuscript itself: ChapterWise puts your note in when you press the button there. Destructive operations back up first, to `.backups/` beside the file.
 
 **Clean defaults, rich options.** First run asks nothing that has a sensible default. Configuration is saved so second runs ask nothing at all. Every inference can be overridden by saying so.
 
