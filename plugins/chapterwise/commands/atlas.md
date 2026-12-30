@@ -538,7 +538,7 @@ The validator checks:
 - Chapter references point to real chapters in the manuscript
 - `source` field is set on all generated nodes
 
-With `fix: true`, it auto-repairs: missing UUIDs, missing frontmatter fields, orphan section files not registered in the index, word count fields.
+The script checks ids, fields, word counts, and that the files in the index exist. Check the rest yourself. With `fix: true`, it adds missing ids, fields and word counts in `.md` files.
 
 **Validate recipe:**
 

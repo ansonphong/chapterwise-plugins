@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 # Add scripts directory to path for local imports
 sys.path.insert(0, str(Path(__file__).parent))
+from keep_copy import backup_folder, keep
 from staleness_checker import get_analysis_file_path, compute_source_hash
 
 # Codex format version (single source of truth).
@@ -292,7 +293,11 @@ def add_analysis_result(
         try:
             with open(analysis_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # It cannot be read, but it may hold results that a person can still save.
+            copies = backup_folder(analysis_path, 'analysis')
+            keep(copies, analysis_path.resolve())
+            print(f'{analysis_path.name} could not be read. A copy of it: {copies}', file=sys.stderr)
             data = create_analysis_file_structure(source_path, source_hash)
     else:
         data = create_analysis_file_structure(source_path, source_hash)

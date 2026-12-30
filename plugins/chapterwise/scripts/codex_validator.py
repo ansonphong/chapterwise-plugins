@@ -11,17 +11,14 @@ Output:
 Validation checks:
 - All .md files have valid YAML frontmatter with type and name fields
 - All .codex.yaml files parse as valid YAML
-- UUIDs are present and unique across the project
+- Ids are present and unique in the .md files
 - index.codex.yaml children reference files that exist on disk
-- No orphan files (on disk but not in index)
-- Word counts are populated and non-zero
+- Word counts are there and not 0
 
-Auto-fix actions (when fix: true):
-- Add missing type field (inferred from content or filename)
-- Add missing name field (from first heading or filename)
-- Regenerate invalid/missing UUIDs
-- Recalculate word counts from content
-- Add orphan files to index
+Auto-fix actions (when fix: true), in .md files only, after a true copy:
+- Add a missing type or name field
+- Add a missing id, and give the second of two equal ones a new id
+- Set a word count that is missing or 0
 
 All input via stdin JSON, all output via stdout JSON.
 """
@@ -38,31 +35,16 @@ except ImportError:
     sys.exit(1)
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import careful_yaml
+from keep_copy import Saver, Stop
+
+saver = Saver("check")
+
+
 def generate_id():
     """Generate a short UUID for codex nodes."""
     return str(uuid.uuid4())[:8]
-
-
-def parse_frontmatter(filepath):
-    """Parse YAML frontmatter from a markdown file. Returns (frontmatter_dict, body, raw_text)."""
-    with open(filepath, "r", encoding="utf-8", errors="replace") as f:
-        content = f.read()
-
-    if not content.startswith("---"):
-        return None, content, content
-
-    parts = content.split("---", 2)
-    if len(parts) < 3:
-        return None, content, content
-
-    try:
-        fm = yaml.safe_load(parts[1])
-        if not isinstance(fm, dict):
-            return None, content, content
-        body = parts[2].lstrip("\n")
-        return fm, body, content
-    except yaml.YAMLError:
-        return None, content, content
 
 
 def count_words(text):
@@ -103,16 +85,22 @@ def validate_project(path, fix=False):
     # Validate .codex.yaml files
     for fpath, rel in codex_files:
         try:
-            with open(fpath) as f:
+            with open(fpath, encoding="utf-8") as f:
                 data = yaml.safe_load(f)
             if not isinstance(data, dict):
                 issues.append({"file": rel, "severity": "high", "issue": "YAML does not parse to a mapping"})
-        except yaml.YAMLError as e:
+        except (yaml.YAMLError, UnicodeDecodeError) as e:
             issues.append({"file": rel, "severity": "high", "issue": f"Invalid YAML: {e}"})
 
     # Validate .md files with frontmatter
     for fpath, rel in md_files:
-        fm, body, raw = parse_frontmatter(fpath)
+        try:
+            with open(fpath, encoding="utf-8", newline="") as f:
+                raw = f.read()
+            fm, body = careful_yaml.split_markdown(raw)
+        except (Stop, UnicodeDecodeError) as reason:
+            issues.append({"file": rel, "severity": "medium", "issue": f"Cannot be read, and was left as it is. {reason}"})
+            continue
 
         if fm is None:
             issues.append({"file": rel, "severity": "medium", "issue": "Missing or invalid YAML frontmatter"})
@@ -122,43 +110,40 @@ def validate_project(path, fix=False):
                 wc = count_words(raw)
                 if wc > 0:
                     new_fm["word_count"] = wc
-                fm_yaml = yaml.dump(new_fm, default_flow_style=False, sort_keys=False)
-                with open(fpath, "w", encoding="utf-8") as f:
-                    f.write(f"---\n{fm_yaml}---\n\n{raw}")
-                fixes_applied.append(f"Added frontmatter to {rel}")
+                start = "\r\n\r\n" if "\r\n" in raw else "\n\n"
+                if _saved(fpath, careful_yaml.join_markdown(new_fm, start + raw.removeprefix("\ufeff")), rel, issues):
+                    fixes_applied.append(f"Added frontmatter to {rel}")
             continue
+
+        file_fixes = []
 
         # Check required fields
         if "type" not in fm:
             issues.append({"file": rel, "severity": "medium", "issue": "Missing required field: type"})
             if fix:
                 fm["type"] = "chapter"
-                _rewrite_frontmatter(fpath, fm, body)
-                fixes_applied.append(f"Added type='chapter' to {rel}")
+                file_fixes.append(f"Added type='chapter' to {rel}")
 
         if "name" not in fm:
             issues.append({"file": rel, "severity": "medium", "issue": "Missing required field: name"})
             if fix:
                 name = os.path.splitext(os.path.basename(fpath))[0].replace("-", " ").replace("_", " ").title()
                 fm["name"] = name
-                _rewrite_frontmatter(fpath, fm, body)
-                fixes_applied.append(f"Added name='{name}' to {rel}")
+                file_fixes.append(f"Added name='{name}' to {rel}")
 
         # Check ID
-        file_id = fm.get("id")
+        file_id = str(fm.get("id") or "")
         if not file_id:
             issues.append({"file": rel, "severity": "low", "issue": "Missing id field"})
             if fix:
                 fm["id"] = generate_id()
-                _rewrite_frontmatter(fpath, fm, body)
-                fixes_applied.append(f"Generated id for {rel}")
+                file_fixes.append(f"Generated id for {rel}")
         else:
             if file_id in seen_ids:
                 issues.append({"file": rel, "severity": "high", "issue": f"Duplicate id '{file_id}' (also in {seen_ids[file_id]})"})
                 if fix:
                     fm["id"] = generate_id()
-                    _rewrite_frontmatter(fpath, fm, body)
-                    fixes_applied.append(f"Regenerated duplicate id in {rel}")
+                    file_fixes.append(f"Regenerated duplicate id in {rel}")
             else:
                 seen_ids[file_id] = rel
 
@@ -170,28 +155,33 @@ def validate_project(path, fix=False):
                 issues.append({"file": rel, "severity": "low", "issue": f"Missing/zero word_count (actual: {actual_wc})"})
                 if fix:
                     fm["word_count"] = actual_wc
-                    _rewrite_frontmatter(fpath, fm, body)
-                    fixes_applied.append(f"Set word_count={actual_wc} in {rel}")
+                    file_fixes.append(f"Set word_count={actual_wc} in {rel}")
+
+        if file_fixes and _saved(fpath, careful_yaml.join_markdown(fm, body), rel, issues):
+            fixes_applied.extend(file_fixes)
 
     # Validate index references
     if index_file and os.path.isfile(index_file):
         try:
-            with open(index_file) as f:
+            with open(index_file, encoding="utf-8") as f:
                 index_data = yaml.safe_load(f)
             if isinstance(index_data, dict) and "children" in index_data:
                 _validate_children(index_data["children"], path, issues, md_files, fixes_applied)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, UnicodeDecodeError):
             pass  # Already caught above
 
     valid = all(i.get("severity") != "high" for i in issues)
     return {"valid": valid, "issues": issues, "fixes_applied": fixes_applied}
 
 
-def _rewrite_frontmatter(fpath, fm, body):
-    """Rewrite a markdown file with updated frontmatter."""
-    fm_yaml = yaml.dump(fm, default_flow_style=False, sort_keys=False)
-    with open(fpath, "w", encoding="utf-8") as f:
-        f.write(f"---\n{fm_yaml}---\n\n{body}")
+def _saved(fpath, text, rel, issues):
+    """Write a file after a true copy, or say why it was left as it is."""
+    try:
+        saver.save(fpath, text)
+        return True
+    except Stop as reason:
+        issues.append({"file": rel, "severity": "low", "issue": str(reason)})
+        return False
 
 
 def _validate_children(children, base_path, issues, md_files, fixes_applied):
@@ -215,4 +205,6 @@ def _validate_children(children, base_path, issues, md_files, fixes_applied):
 if __name__ == "__main__":
     data = json.load(sys.stdin)
     result = validate_project(data["path"], fix=data.get("fix", False))
+    if saver.copies():
+        result["copies"] = saver.copies()
     print(json.dumps(result, indent=2))

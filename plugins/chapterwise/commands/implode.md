@@ -1,271 +1,57 @@
 ---
 description: Merge separate codex files back into one document
-allowed-tools: Read, Grep, Glob, Bash, Write, Edit
-triggers:
-  - implode codex
-  - merge includes
-  - consolidate codex
-  - inline includes
-  - combine codex files
+allowed-tools: Read, Bash, AskUserQuestion
+disable-model-invocation: true
 argument-hint: "[file.codex.yaml]"
 ---
 
-# Codex Imploder - Merge Includes Back Into Parent
+# Put chapters back into the book
 
-Resolve `include:` directives in a codex file, reading the referenced files and merging their content back into the parent document. This is the **inverse of the Explode operation**.
+Puts the text of every file that the book includes in the place of its `include:` line. That includes `include:` lines inside a part or a chapter, and in the files themselves. This is the way back from `/explode`.
 
-## When to Apply
+The chapters are moved as whole lines. Words, ids, remarks and line ends stay. Only the spaces in front of a line can change, and empty lines beside an `include:` line. Nothing is fixed or renamed on the way.
 
-Apply this command when the user asks to:
-- Merge included codex and Markdown files back into a single parent document
-- Consolidate modular files for distribution or archival
-- Resolve `include:` directives by inlining their content
+## Steps
 
-## Script Location
+Follow them in this order. Never skip step 2.
 
-```
-${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py
-```
+1. Run it without `--yes`. This changes nothing. It says which files will be merged, and where the copies will go.
 
-## Quick Start
+   ```bash
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml
+   ```
 
-```bash
-# Merge all includes back into parent
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml
+2. Tell the writer in plain words what will happen, and that the merged files move to the folder of the copies. If the output names chapters where the writer set AI NO TOUCH, name them too. Then ask with AskUserQuestion. A yes counts for this run only.
 
-# Preview what would be merged (no changes made)
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --dry-run
+3. After a yes, run the same command with `--yes`.
 
-# Merge and delete source files
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --delete-sources
-```
+4. Tell the writer which files were merged, which stayed, and the full path of the folder with the copies.
 
-## What It Does
+If the output starts with "Stopped", nothing was changed. Tell the writer the reason. Do not work around it, and do not merge the chapters by hand.
 
-1. **Reads** the input codex file
-2. **Finds** all `include:` directives in the children array
+## Which files can be merged
 
-Include targets may be full codex documents (`.codex.yaml`/`.yml`/`.json`), bare
-`.yaml`/`.yml`/`.json` codex documents, or Markdown (`.md`). Markdown with YAML
-frontmatter is Codex Lite: its frontmatter becomes codex fields and its prose
-becomes `body`. Markdown is never run through the YAML parser.
-3. **Reads** each referenced file
-4. **Merges** their content back into the parent (removing standalone metadata)
-5. **Optionally deletes** the source files after merge
-6. **Optionally deletes** empty folders
-7. **Creates backup** of original file (unless disabled)
+`.codex.yaml`, `.codex.yml`, `.yaml` and `.yml` codex files, and Markdown. A Markdown chapter keeps all fields of its frontmatter, and its whole text becomes `body`, with its first heading. A JSON file has to be converted first.
 
-## Before/After Example
+`./` and `../` count from the folder of the file with the `include:` line. A path that starts with `/` counts from the project folder.
 
-**Before (story.codex.yaml with includes):**
-```yaml
-metadata:
-  formatVersion: "1.3"
-  exploded:
-    timestamp: "2026-01-24T..."
-    extracted_count: 2
+## What keeps the book safe
 
-id: story-001
-type: story
+- A true copy of the book goes to `.chapterwise/backup/` in the project first, in a new folder each time. Git leaves that folder out, so the copy is on this computer only.
+- The new text is compared with the book and all its files, field by field and line by line, before the book itself is changed.
+- No file is deleted. The merged files move to the folder of the copies. A file stays where it is, and the output says why, when another file of the project still names it, when it is outside the project, or when it cannot be moved.
+- It stops when a file is missing, when two chapters have the same id, when a link would break, or when anything does not come out the same.
 
-children:
-  - include: "/characters/Hero.codex.yaml"
-  - include: "/locations/Castle.codex.yaml"
-  - id: chapter-001
-    type: chapter
-    name: "Chapter 1"
-```
-
-**Separate files:**
-- `./characters/Hero.codex.yaml` (contains character data with its own metadata)
-- `./locations/Castle.codex.yaml` (contains location data with its own metadata)
-
-**Run:** `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml`
-
-**After (story.codex.yaml - consolidated):**
-```yaml
-metadata:
-  formatVersion: "1.3"
-  imploded:
-    timestamp: "2026-01-24T..."
-    merged_count: 2
-
-id: story-001
-type: story
-
-children:
-  - id: char-001
-    type: character
-    name: "Hero"
-    body: |
-      The protagonist of our story...
-
-  - id: loc-001
-    type: location
-    name: "Castle"
-    body: |
-      An ancient fortress...
-
-  - id: chapter-001
-    type: chapter
-    name: "Chapter 1"
-```
-
-## Command-Line Usage
+## A copy to give away
 
 ```bash
-# Basic: merge all includes
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml
-
-# Preview what would be merged (no changes made)
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --dry-run
-
-# Merge and delete the original included files
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --delete-sources
-
-# Also delete folders that become empty
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --delete-sources --delete-empty-folders
-
-# Recursive: resolve nested includes (includes within included files)
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --recursive
-
-# Skip backup creation
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --no-backup
-
-# Verbose output
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml -v
-
-# Combine options
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --recursive --delete-sources --delete-empty-folders -v
+cp story.codex.yaml story-in-one.codex.yaml
 ```
 
-## Options Reference
+Then run the steps on `story-in-one.codex.yaml`. The files stay where they are, because the first book still names them.
 
-| Flag | Description | Default |
-|------|-------------|---------|
-| `--dry-run` | Preview without making changes | `false` |
-| `--delete-sources` | Delete included files after merging | `false` |
-| `--delete-empty-folders` | Delete folders that become empty | `false` |
-| `--recursive` | Resolve nested includes | `false` |
-| `--no-backup` | Skip backup of original file | Creates backup |
-| `-v, --verbose` | Detailed logging | Quiet |
+## AI NO TOUCH
 
-## Python API Usage
+A book that says nothing about AI NO TOUCH counts as locked, so the writer is asked every time. The lock lines themselves move with the chapters.
 
-```python
-from implode_codex import CodexImploder
-
-imploder = CodexImploder()
-
-result = imploder.implode(
-    input_path="story.codex.yaml",
-    options={
-        "dry_run": False,
-        "delete_sources": True,
-        "delete_empty_folders": True,
-        "recursive": False,
-        "backup": True,
-        "verbose": True
-    }
-)
-
-if result["success"]:
-    print(f"Merged {result['merged_count']} includes")
-    for file_path in result["merged_files"]:
-        print(f"  - {file_path}")
-    if result["deleted_files"]:
-        print(f"Deleted {len(result['deleted_files'])} source files")
-else:
-    print(f"Failed: {result['errors']}")
-```
-
-## Helper Methods
-
-```python
-# Check how many includes a file has
-count = CodexImploder.get_include_count("story.codex.yaml")
-print(f"Found {count} includes")
-
-# Get list of include paths
-paths = CodexImploder.get_include_paths("story.codex.yaml")
-for path in paths:
-    print(f"  - {path}")
-```
-
-## Workflow Patterns
-
-### Archive a Project
-```bash
-# Consolidate everything into one file for archival
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py project.codex.yaml --recursive --delete-sources --delete-empty-folders
-```
-
-### Create Distribution Copy
-```bash
-# Make a self-contained copy without modifying originals
-cp project.codex.yaml project-dist.codex.yaml
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py project-dist.codex.yaml --recursive
-```
-
-### Preview Before Merging
-```bash
-# Always preview first with large projects
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py project.codex.yaml --dry-run -v
-# Then execute
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py project.codex.yaml
-```
-
-## Include Path Resolution
-
-| Path Format | Resolution |
-|-------------|------------|
-| `/characters/Hero.codex.yaml` | Relative to parent file's directory |
-| `./characters/Hero.codex.yaml` | Relative to parent file's directory |
-| `../shared/Template.codex.yaml` | Resolved relative to parent |
-
-## What Gets Merged
-
-- **Included:** All node data (id, type, name, body, attributes, children, etc.)
-- **Excluded:** The `metadata` block from included files (it's for standalone use only)
-
-## Tips
-
-- **Start with `--dry-run`** to preview what will be merged
-- **Use `--recursive`** if your included files also have includes
-- **Backup is automatic** unless you use `--no-backup`
-- **Metadata updates:** `exploded` metadata is removed, `imploded` metadata is added
-- **Run auto-fixer** after imploding to ensure the merged file is valid
-
----
-
-## Error Handling
-
-| Situation | Response |
-|-----------|----------|
-| File not found | "File not found: {path}" |
-| Include target missing | "Included file not found: {include_path} — skipping." |
-| No include directives found | "No include directives found in {path}." |
-| Invalid YAML/JSON in included file | "Cannot parse included file {path} — skipping." |
-| Missing PyYAML dependency | "Missing PyYAML. Install with: `pip3 install pyyaml`" |
-
-## Language Rules
-
-Follow `${CLAUDE_PLUGIN_ROOT}/references/language-rules.md` for all shared rules.
-
-| Phase | Verb | Example |
-|-------|------|---------|
-| Start | Scanning | "Scanning {file} for includes..." |
-| Processing | Folding | "Folding {N} files back into parent..." |
-| Completion | Done | "Done. {N} includes merged into {file}." |
-
-## Explode/Implode Cycle
-
-```
-1. Start with inline content
-2. Run explode to modularize:
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py project.codex.yaml --types character,location
-3. Work on individual files
-4. Run implode to consolidate:
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py project.codex.yaml --delete-sources
-5. Back to single file
-```
+This protects against mistakes. It cannot stop an AI that runs the script by itself with `--yes`.

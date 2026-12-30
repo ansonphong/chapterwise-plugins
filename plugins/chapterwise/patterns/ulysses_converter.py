@@ -56,6 +56,8 @@ CONFIG = {
 # ---------------------------------------------------------------------------
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(script_dir, "common"))
+from chapter_text import by_number, left_out, read_text  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +238,7 @@ def read_ulyz_archive(ulyz_path: str) -> list:
 
         if not bundle_dirs:
             # Fallback: treat .md files at the top level as sheets
-            md_files = sorted(n for n in names if n.endswith(".md"))
+            md_files = sorted((n for n in names if n.lower().endswith((".md", ".markdown", ".txt"))), key=by_number)
             for md_file in md_files:
                 with zf.open(md_file) as fh:
                     content = fh.read().decode("utf-8", errors="replace")
@@ -272,6 +274,10 @@ def read_ulyz_archive(ulyz_path: str) -> list:
                 "keywords": keywords if isinstance(keywords, list) else [],
                 "writing_goal": writing_goal if isinstance(writing_goal, dict) else {},
             })
+        others = [name for name in names if name.lower().endswith((".md", ".markdown", ".txt"))
+                  and os.path.dirname(name) not in bundle_dirs]
+        if others:
+            emit(left_out(others))
     return sheets
 
 
@@ -283,18 +289,20 @@ def read_markdown_folder(folder_path: str) -> list:
     """
     sheets = []
     try:
-        entries = sorted(os.listdir(folder_path))
+        entries = sorted(os.listdir(folder_path), key=by_number)
     except OSError:
         return sheets
 
     for entry in entries:
-        if not entry.endswith((".md", ".markdown")):
-            continue
         file_path = os.path.join(folder_path, entry)
-        if not os.path.isfile(file_path):
+        if entry.lower().endswith(".textbundle") and os.path.isdir(file_path):
+            sheets.append(read_textbundle(file_path))
             continue
-        with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
-            content = fh.read()
+        if not entry.lower().endswith((".md", ".markdown", ".txt")) or not os.path.isfile(file_path):
+            if not entry.startswith(".") and entry.lower() != "assets":
+                emit(left_out([entry]))
+            continue
+        content = read_text(file_path)
         title = os.path.splitext(entry)[0]
         sheets.append({"title": title, "content": content, "keywords": [], "writing_goal": {}})
     return sheets
@@ -413,6 +421,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "total_words": total_words,
         "output_dir": output_dir,
     }
+    if writer_result.get("copies"):
+        result["copies"] = writer_result["copies"]
     emit(result)
     return result
 

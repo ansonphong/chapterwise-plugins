@@ -22,6 +22,13 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional, Set
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import careful_yaml
+from keep_copy import Saver, Stop
+
+# One for the whole run, so that all copies are in one folder.
+saver = Saver('update-word-count')
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,6 +57,8 @@ class WordCounter:
         self.files_modified: List[str] = []
         self.errors: List[str] = []
         self.processed_files: Set[str] = set()
+        self.dry_run = False
+        self.left = False  # A file was left as it is, because it could not be done.
 
     def _count_words(self, text: str) -> int:
         """Count words in a text string (split on whitespace)."""
@@ -90,7 +99,11 @@ class WordCounter:
             self.total_words += word_count
 
             # Ensure attributes array exists
-            if 'attributes' not in obj or not isinstance(obj.get('attributes'), list):
+            attributes = obj.get('attributes') or []
+            if not isinstance(attributes, list) or not all(isinstance(a, dict) for a in attributes):
+                raise Stop(f'The attributes of "{obj.get("name") or obj.get("id")}" are not a list of fields. '
+                           'The file was left as it is.')
+            if not obj.get('attributes'):
                 obj['attributes'] = []
                 was_modified = True
 
@@ -145,127 +158,55 @@ class WordCounter:
             return
 
         try:
-            import yaml
-
             with open(file_path, 'r', encoding='utf-8') as f:
                 content = f.read()
 
             is_json = file_path.lower().endswith('.json')
 
             if is_json:
-                import json
-                data = json.loads(content)
+                data = careful_yaml.load_json(content)
             else:
-                data = yaml.safe_load(content)
+                data = careful_yaml.load(content)
 
             parent_dir = os.path.dirname(file_path)
             was_modified = self._update_word_count_in_object(data, parent_dir, follow_includes)
 
             if was_modified:
                 self._write_codex_file(file_path, data, 'json' if is_json else 'yaml')
-                self.files_modified.append(file_path)
-                logger.info(f"Updated included file: {file_path}")
 
         except Exception as e:
-            self.errors.append(f"Failed to process include '{file_path}': {e}")
+            self.left = True
+            self.errors.append(f"{file_path}: {e}")
 
     def _write_codex_file(self, file_path: str, data: Dict[str, Any], fmt: str):
-        """Write codex data to file with proper formatting."""
-        import yaml
-
+        """Write codex data to file, after a true copy."""
         if fmt == 'json':
             import json
-            with open(file_path, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            saver.save(file_path, json.dumps(data, indent=2, ensure_ascii=False))
         else:
-            # Create custom Dumper to avoid modifying global yaml state
-            class CodexDumper(yaml.SafeDumper):
-                pass
-
-            def str_representer(dumper, s):
-                if '\n' in s or len(s) > 80:
-                    return dumper.represent_scalar('tag:yaml.org,2002:str', s, style='|')
-                return dumper.represent_scalar('tag:yaml.org,2002:str', s)
-
-            CodexDumper.add_representer(str, str_representer)
-
-            with open(file_path, 'w', encoding='utf-8') as f:
-                yaml.dump(data, f, Dumper=CodexDumper, default_flow_style=False, allow_unicode=True, sort_keys=False, width=120)
-
-    def _extract_frontmatter(self, text: str) -> Tuple[Dict[str, Any], str]:
-        """Extract YAML frontmatter from markdown text."""
-        import yaml
-
-        trimmed = text.lstrip()
-
-        # Check for frontmatter delimiter
-        if not trimmed.startswith('---'):
-            return {}, text
-
-        # Find the closing delimiter
-        after_first = trimmed[3:]
-        end_index = after_first.find('\n---')
-
-        if end_index == -1:
-            return {}, text
-
-        frontmatter_text = after_first[:end_index]
-        body_start = 3 + end_index + 4  # "---" + content + "\n---"
-        body = trimmed[body_start:].strip()
-
-        try:
-            frontmatter = yaml.safe_load(frontmatter_text) or {}
-            return frontmatter, body
-        except yaml.YAMLError:
-            return {}, text
-
-    def _serialize_markdown(self, frontmatter: Dict[str, Any], body: str) -> str:
-        """Serialize frontmatter and body back to markdown format."""
-        import yaml
-
-        if not frontmatter:
-            return body
-
-        fm_yaml = yaml.dump(frontmatter, default_flow_style=False, allow_unicode=True, sort_keys=False).strip()
-        return f"---\n{fm_yaml}\n---\n\n{body}"
+            saver.save(file_path, careful_yaml.dump(data))
+        if not self.dry_run:
+            self.files_modified.append(file_path)
 
     def _update_word_count_in_markdown(self, file_path: str, dry_run: bool = False) -> bool:
         """Update word count in a markdown file."""
-        try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                content = f.read()
+        with open(file_path, 'r', encoding='utf-8', newline='') as f:
+            frontmatter, body = careful_yaml.split_markdown(f.read())
 
-            frontmatter, body = self._extract_frontmatter(content)
-
-            # If no frontmatter, can't update
-            if not frontmatter:
-                self.errors.append(f"No frontmatter found in: {file_path}")
-                return False
-
-            # Count words in body
-            word_count = self._count_words(body)
-            self.total_words += word_count
-
-            # Check if word_count needs to be updated
-            old_word_count = frontmatter.get('word_count')
-            if old_word_count == word_count:
-                return False  # No change needed
-
-            # Update word count
-            frontmatter['word_count'] = word_count
-            self.entities_updated += 1
-
-            if not dry_run:
-                # Write back to file
-                new_content = self._serialize_markdown(frontmatter, body)
-                with open(file_path, 'w', encoding='utf-8') as f:
-                    f.write(new_content)
-
-            return True
-
-        except Exception as e:
-            self.errors.append(f"Failed to update markdown file '{file_path}': {e}")
+        # If no frontmatter, can't update
+        if not frontmatter:
+            self.errors.append(f"No frontmatter found in: {file_path}")
             return False
+
+        word_count = self._count_words(body)
+        self.total_words += word_count
+        if frontmatter.get('word_count') == word_count:
+            return False  # No change needed
+
+        frontmatter['word_count'] = word_count
+        saver.save(file_path, careful_yaml.join_markdown(frontmatter, body))
+        self.entities_updated += 1
+        return True
 
     def update_word_counts(
         self,
@@ -285,10 +226,10 @@ class WordCounter:
         self.files_modified = []
         self.errors = []
         self.processed_files = set()
+        self.dry_run = saver.dry_run = dry_run
+        self.left = False
 
         try:
-            import yaml
-
             if not os.path.exists(input_path):
                 raise FileNotFoundError(f"Input file not found: {input_path}")
 
@@ -304,7 +245,7 @@ class WordCounter:
                     self.files_modified.append(input_path)
 
                 return {
-                    'success': True,
+                    'success': not self.left,
                     'entities_updated': self.entities_updated,
                     'total_words': self.total_words,
                     'files_modified': self.files_modified,
@@ -318,10 +259,9 @@ class WordCounter:
             is_json = input_path.lower().endswith('.json')
 
             if is_json:
-                import json
-                codex_data = json.loads(file_content)
+                codex_data = careful_yaml.load_json(file_content)
             else:
-                codex_data = yaml.safe_load(file_content)
+                codex_data = careful_yaml.load(file_content)
 
             # Validate structure
             if not codex_data or not isinstance(codex_data, dict):
@@ -332,13 +272,11 @@ class WordCounter:
             # Update word counts recursively
             was_modified = self._update_word_count_in_object(codex_data, parent_dir, follow_includes)
 
-            if was_modified and not dry_run:
-                # Save the main file
+            if was_modified:
                 self._write_codex_file(input_path, codex_data, 'json' if is_json else 'yaml')
-                self.files_modified.append(input_path)
 
             return {
-                'success': True,
+                'success': not self.left,
                 'entities_updated': self.entities_updated,
                 'total_words': self.total_words,
                 'files_modified': self.files_modified,
@@ -350,7 +288,7 @@ class WordCounter:
                 'success': False,
                 'entities_updated': 0,
                 'total_words': 0,
-                'files_modified': [],
+                'files_modified': self.files_modified,
                 'errors': [str(e)] + self.errors
             }
 
@@ -409,12 +347,14 @@ def process_directory(
             total_updated += result['entities_updated']
 
             if result['entities_updated'] > 0:
-                print(f"    Updated: {result['entities_updated']} entities, {result['total_words']:,} words")
+                done = 'Would update' if dry_run else 'Updated'
+                print(f"    {done}: {result['entities_updated']} entities, {result['total_words']:,} words")
             else:
                 print(f"    No changes ({result['total_words']:,} words)")
         else:
             failed += 1
-            print(f"    Failed: {result['errors'][0] if result['errors'] else 'Unknown error'}")
+        for error in result['errors']:
+            print(f"    {error}")
 
     print(f"\n{'='*60}")
     print(f"Summary:")
@@ -423,9 +363,19 @@ def process_directory(
     print(f"  Failed: {failed}")
     print(f"  Entities updated: {total_updated}")
     print(f"  Total words: {total_words:,}")
+    saver.tell()
     print(f"{'='*60}")
 
     return successful, failed
+
+
+def tell_failure(result):
+    """Name every file that was left, and those that were changed before."""
+    for error in result['errors']:
+        print(f"Failed: {error}")
+    for file in result['files_modified']:
+        print(f"Changed: {file}")
+    saver.tell()
 
 
 def main():
@@ -485,9 +435,10 @@ Examples:
                 for e in result['errors']:
                     print(f"  - {e}")
 
+            saver.tell()
             sys.exit(0)
         else:
-            print(f"Failed: {result['errors'][0] if result['errors'] else 'Unknown error'}")
+            tell_failure(result)
             sys.exit(1)
 
     elif path.is_dir():

@@ -21,6 +21,13 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import careful_yaml
+from keep_copy import Saver
+
+# One for the whole run, so that all copies are in one folder.
+saver = Saver('markdown')
+
 logger = logging.getLogger(__name__)
 
 
@@ -59,15 +66,17 @@ class CodexLiteHelper:
         if not path.suffix.lower() == '.md':
             raise ValueError(f"Not a markdown file: {file_path}")
 
-        with open(path, 'r', encoding='utf-8') as f:
+        with open(path, 'r', encoding='utf-8', newline='') as f:
             text = f.read()
 
         # Extract or create frontmatter
-        frontmatter, body = self._extract_frontmatter(text)
+        frontmatter, body = careful_yaml.split_markdown(text)
 
         # Handle bare markdown (no frontmatter)
         if not frontmatter:
             if init_frontmatter:
+                if frontmatter is None:
+                    body = '\n\n' + body.removeprefix('\ufeff')
                 frontmatter = {}
                 self.fixes_applied.append("Initialized empty frontmatter")
             else:
@@ -92,36 +101,9 @@ class CodexLiteHelper:
 
         # Write if not dry run
         if not dry_run and self.fixes_applied:
-            with open(path, 'w', encoding='utf-8') as f:
-                f.write(fixed_text)
+            saver.save(path, fixed_text)
 
         return fixed_text, self.fixes_applied
-
-    def _extract_frontmatter(self, text: str) -> Tuple[Optional[Dict], str]:
-        """Extract YAML frontmatter from markdown text."""
-        import yaml
-
-        trimmed = text.lstrip()
-
-        if not trimmed.startswith('---'):
-            return None, text
-
-        # Find closing delimiter
-        after_first = trimmed[3:]
-        end_idx = after_first.find('\n---')
-
-        if end_idx == -1:
-            return None, text
-
-        fm_text = after_first[:end_idx]
-        body_start = 3 + end_idx + 4
-        body = trimmed[body_start:].strip()
-
-        try:
-            frontmatter = yaml.safe_load(fm_text) or {}
-            return frontmatter, body
-        except yaml.YAMLError:
-            return None, text
 
     def _fix_frontmatter(self, fm: Dict, body: str, path: Path) -> Dict:
         """Fix common frontmatter issues."""
@@ -130,10 +112,6 @@ class CodexLiteHelper:
         if 'id' not in fm:
             fm['id'] = str(uuid.uuid4())
             self.fixes_applied.append(f"Added id: {fm['id']}")
-        elif not self._is_valid_uuid(str(fm['id'])):
-            old_id = fm['id']
-            fm['id'] = str(uuid.uuid4())
-            self.fixes_applied.append(f"Fixed invalid id: {old_id} -> {fm['id']}")
 
         # Fix missing name
         if 'name' not in fm and 'title' not in fm:
@@ -166,15 +144,8 @@ class CodexLiteHelper:
             return 0
         return len([w for w in text.split() if w])
 
-    def _is_valid_uuid(self, s: str) -> bool:
-        """Check if string is valid UUID v4."""
-        pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-        return bool(re.match(pattern, s.lower()))
-
     def _serialize(self, frontmatter: Dict, body: str) -> str:
         """Serialize frontmatter and body back to markdown."""
-        import yaml
-
         if not frontmatter:
             return body
 
@@ -193,8 +164,7 @@ class CodexLiteHelper:
             if key not in ordered:
                 ordered[key] = value
 
-        fm_yaml = yaml.dump(ordered, default_flow_style=False, allow_unicode=True, sort_keys=False).strip()
-        return f"---\n{fm_yaml}\n---\n\n{body}"
+        return careful_yaml.join_markdown(ordered, body)
 
 
 # ============================================================================
@@ -266,6 +236,7 @@ Examples:
 
     if path.is_file():
         success = process_single_file(str(path), args.dry_run, args.init, args.verbose)
+        saver.tell()
         sys.exit(0 if success else 1)
 
     elif path.is_dir():
@@ -291,6 +262,7 @@ Examples:
 
         print(f"\n{'='*50}")
         print(f"Summary: {success} succeeded, {failed} failed")
+        saver.tell()
         sys.exit(0 if failed == 0 else 1)
 
 

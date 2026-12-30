@@ -22,7 +22,10 @@ This is a Scrivener-specific import. Follow the full import workflow from `impor
    - Manuscript folder → root project
    - Sub-folders → parts or acts
    - Text documents → chapters or scenes
-   - Research folder → skip (unless writer requests)
+   - Other folders beside the Manuscript folder → imported too, in the order of the binder
+   - Research folder → skip. When the writer wants it, pass `"include_research": true`
+   - Trash → never imported
+5. **Tell what stays out** — bold, italics, list numbers, pictures, tables, comments and document notes do not come along. Pass on every `"event": "warning"` line.
 
 All other steps (recipe check, interview, conversion, validation, review) follow `import.md` exactly.
 

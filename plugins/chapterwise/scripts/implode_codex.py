@@ -1,687 +1,270 @@
 #!/usr/bin/env python3
 """
-Codex Imploder Service - Merge Included Files Back Into Parent
+Put the chapters that have files of their own back into the book.
 
-This service resolves include directives in a codex file, reading the referenced
-files and merging their content back into the parent document. This is the
-inverse of the Explode operation.
+    python3 implode_codex.py BOOK          says what will happen
+    python3 implode_codex.py BOOK --yes    does it
 
-This enables:
-- Consolidating modular files back into a single document
-- Creating self-contained codex files for distribution
-- Simplifying structure when modularity is no longer needed
-- Archiving projects with all content inline
-
-Command-line usage:
-    python implode_codex.py <input_file> [options]
-
-Examples:
-    # Merge all includes back into parent
-    python implode_codex.py story.codex.yaml
-
-    # Merge and delete source files
-    python implode_codex.py story.codex.yaml --delete-sources
-
-    # Preview what would be merged
-    python implode_codex.py story.codex.yaml --dry-run
-
-    # Recursive merge (resolve nested includes)
-    python implode_codex.py story.codex.yaml --recursive
-
-    # Delete empty folders after removing source files
-    python implode_codex.py story.codex.yaml --delete-sources --delete-empty-folders
+The chapters are moved line by line, and chapters inside chapters come along.
+The merged files move to a folder that the command names; none is deleted. If
+anything would get lost, the command stops and the book stays as it was.
 """
 
-import os
-import sys
-import yaml
+import argparse
+import html
 import json
 import re
-import argparse
-import logging
 import shutil
+import sys
 from pathlib import Path
-from datetime import datetime
-from typing import Dict, List, Any, Optional, Tuple, Set
+from urllib.parse import unquote
 
-# Setup path for standalone execution
-if __name__ == '__main__':
-    script_dir = Path(__file__).resolve().parent
-    project_root = script_dir.parent.parent
-    if str(project_root) not in sys.path:
-        sys.path.insert(0, str(project_root))
+import yaml
 
-# YAML dumper for consistent formatting (pipe syntax for long strings)
-def get_yaml_dumper_with_pipe_format():
-    """Create a custom YAML dumper that uses pipe syntax for long strings."""
-    class CustomDumper(yaml.SafeDumper):
-        pass
-
-    def str_representer(dumper, data):
-        if isinstance(data, str) and (len(data) > 80 or '\n' in data):
-            return dumper.represent_scalar('tag:yaml.org,2002:str', data, style='|')
-        return dumper.represent_scalar('tag:yaml.org,2002:str', data)
-
-    CustomDumper.add_representer(str, str_representer)
-    return CustomDumper
-
-logger = logging.getLogger(__name__)
-
-
-def is_codex_file(file_path: str) -> bool:
-    """Check if a file is named like a full codex document.
-
-    This answers a naming question only. It is deliberately NOT the gate for
-    include resolution -- see is_includable_file().
-    """
-    path = Path(file_path)
-    name_lower = path.name.lower()
-    return (
-        name_lower.endswith('.codex.yaml') or
-        name_lower.endswith('.codex.yml') or
-        name_lower.endswith('.codex.json') or
-        name_lower.endswith('.codex')
-    )
-
-
-# Mirrors the include pattern in codex-v1.3.schema.json:
-#   ^(\.{0,2}/|/).+\.(codex\.)?(yaml|yml|json|md)$
-# The schema makes the ".codex." infix OPTIONAL and explicitly permits .md,
-# because Markdown with frontmatter is Codex Lite -- a first-class codex
-# representation. Gating includes on is_codex_file() silently rejected both.
-INCLUDABLE_SUFFIXES = (
-    '.codex.yaml',
-    '.codex.yml',
-    '.codex.json',
-    '.codex',
-    '.yaml',
-    '.yml',
-    '.json',
-    '.md',
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from keep_copy import Stop, all_backups, backup_folder, in_backup, one_name
+from move_chapters import (
+    READABLE, STAMP, children, cut, is_include, lines, links, lock_question, locked, newline,
+    parse, quoted, read, reason, refuse_doubled_ids, refuse_lost_lines, replace, shifted,
+    without_stamp,
 )
+from settings import find_project_root
+
+FRONT = re.compile(r'\A\ufeff?---[ \t]*\r?\n(.*?\n)?---[ \t]*(?:\r?\n|\Z)', re.S)
 
 
-def is_includable_file(file_path: str) -> bool:
-    """Check whether a file may be the target of an include directive.
-
-    Keep this in step with the include pattern in codex-v1.3.schema.json.
-    """
-    return Path(file_path).name.lower().endswith(INCLUDABLE_SUFFIXES)
+def is_includable_file(name):
+    return str(name).lower().endswith(READABLE)
 
 
-def is_markdown_file(file_path: str) -> bool:
-    """Check if a file is Markdown (Codex Lite)."""
-    return Path(file_path).name.lower().endswith('.md')
+def place_of(include, here, root):
+    """The file an include line means, or a reason to stop."""
+    if not is_includable_file(include):
+        raise Stop(f'{include} is not a codex or Markdown file.')
+    # A slash means the project. Older versions of /explode meant the folder.
+    for folder in (root, here) if include.startswith('/') else (here,):
+        path = (folder / include.lstrip('/')).resolve()
+        if path.is_file():
+            return path
+    raise Stop(f'{include} was not found.')
 
 
-class CodexImploder:
-    """
-    Service to merge included files back into a parent codex file.
-    This is the inverse of the Explode operation.
-    """
+def markdown_as_codex(text, path):
+    """A Markdown chapter: its front matter as it is, and all its text as body."""
+    match = FRONT.match(text)
+    if match and match[1] and is_only_text(match[1]):
+        match = None  # The writer's --- is a line across the page.
+    front, body = (match[1] or '', text[match.end():]) if match else ('', text)
+    fields = parse(front, path.name) if front.strip() else {}
+    if 'body' in fields:
+        raise Stop(f'{path.name} has a field called body and a text too.')
+    body = re.sub(r'\A(?:[ \t]*\r?\n)+', '', body)
+    line = newline(text)
+    if not fields.get('type'):
+        front += f'type: document{line}'
+    if not (fields.get('name') or fields.get('title')):
+        heading = re.search(r'^#\s+(.+?)\s*$', body, re.M)
+        front += f'name: {quoted(heading[1] if heading else path.stem)}{line}'
+    if body:
+        last = re.search(r'(?:\r?\n)*\Z', body)[0].count('\n')
+        front += f'body: |2{"-" if not last else "" if last == 1 else "+"}{line}'
+        front += '  ' + shifted(body, 2)
+    return front, body.replace('\r\n', '\n')
 
-    def __init__(self):
-        self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
-        self.merged_files: List[str] = []
-        self.deleted_files: List[str] = []
-        self.deleted_folders: List[str] = []
-        self.errors: List[str] = []
 
-    def implode(
-        self,
-        input_path: str,
-        options: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
-        """
-        Merge included files back into a codex file.
+def is_only_text(front):
+    try:
+        return isinstance(yaml.safe_load(front), str)
+    except yaml.YAMLError:
+        return False
 
-        Args:
-            input_path: Path to the input codex file
-            options: Additional options:
-                - dry_run: bool - Preview without making changes
-                - delete_sources: bool - Delete included files after merge
-                - delete_empty_folders: bool - Delete folders that become empty
-                - recursive: bool - Resolve nested includes
-                - backup: bool - Create backup of original file (default: True)
-                - verbose: bool - Detailed logging
 
-        Returns:
-            Dict with implode results:
-                - success: bool
-                - merged_count: int
-                - merged_files: List[str]
-                - deleted_files: List[str]
-                - deleted_folders: List[str]
-                - errors: List[str]
-        """
-        options = options or {}
-        dry_run = options.get('dry_run', False)
-        delete_sources = options.get('delete_sources', False)
-        delete_empty_folders = options.get('delete_empty_folders', False)
-        recursive = options.get('recursive', False)
-        backup = options.get('backup', True)
-        verbose = options.get('verbose', False)
+def chapter(path, root):
+    """The text of an included file as it goes into the book, and what it says."""
+    text, body = read(path).removeprefix('\ufeff'), ''
+    if path.suffix.lower() == '.json':
+        raise Stop(f'{path.name} is a JSON file. Convert it to .codex.yaml first.')
+    if path.suffix.lower() == '.md':
+        text, body = markdown_as_codex(text, path)
+    data = parse(text, path.name)
+    if body and data.get('body') != body:
+        raise Stop(f'The text of {path.name} does not come out the same.')
+    text, data = without_stamp(re.sub(r'\A---[ \t]*\r?\n', '', text), data)
+    if not text.strip():
+        raise Stop(f'{path.name} is empty.')
+    try:
+        same = yaml.safe_load('- ' + shifted(text, 2)) == [data]
+    except yaml.YAMLError:
+        same = False
+    if not same:
+        raise Stop(f'{path.name} cannot be put into another file as it is written.')
+    return text, data
 
-        # Reset state
-        self.merged_files = []
-        self.deleted_files = []
-        self.deleted_folders = []
-        self.errors = []
 
-        # Configure logging
-        if verbose:
-            self.logger.setLevel(logging.DEBUG)
+def listed(data):
+    return data['children'] if isinstance(data.get('children'), list) else []
 
-        try:
-            # Read input file
-            input_path_obj = Path(input_path).resolve()
-            if not input_path_obj.exists():
-                raise FileNotFoundError(f"Input file not found: {input_path}")
 
-            self.logger.info(f"Reading codex file: {input_path_obj}")
+def include_lines(text, name, data, section=None):
+    """Every include line of a file, also in the sections inside it."""
+    for child, (node, place) in zip(listed(data), children(text, name, section)):
+        if is_include(child):
+            yield child, place
+        elif isinstance(child, dict):
+            yield from include_lines(text, name, child, node)
 
-            with open(input_path_obj, 'r', encoding='utf-8') as f:
-                if input_path_obj.suffix.lower() in ['.json']:
-                    codex_data = json.load(f)
-                else:
-                    codex_data = yaml.safe_load(f)
 
-            # Validate structure
-            if not codex_data or not isinstance(codex_data, dict):
-                raise ValueError("Invalid codex file structure")
+def filled(path, root, merged, gone, above=()):
+    """The text of a file with every chapter it includes put in."""
+    if path in above:
+        raise Stop(f'{path.name} includes itself.')
+    text = chapter(path, root)[0] if above else read(path)
+    data = parse(text, path.name)
+    after, position = '', 0
+    for section, (start, end, column) in include_lines(text, path.name, data):
+        if start < position:
+            raise Stop(f'{path.name} uses the same chapters in two places.')
+        if len(section) > 1:
+            raise Stop(f'The include line for {section["include"]} has other fields with it.')
+        file = place_of(section['include'], path.parent, root)
+        own = filled(file, root, merged, gone, above + (path,))
+        if file.parent != path.parent:
+            link = next(links(parse(own, file.name), file.parent), None)
+            if link:
+                raise Stop(f'{file.name} has a link to {link}. It would not be found '
+                           f'from the folder of {path.name}.')
+        if file in merged:
+            raise Stop(f'{file.name} is included more than once.')
+        merged.append(file)
+        _, stops = cut(text, start, end, column)
+        if not own.endswith('\n') and text[:stops].endswith('\n'):
+            own += newline(own)
+        gone += [line for line in lines(text[start:stops]) if not line.lstrip().startswith('#')]
+        remark = every_remark(text[start:stops], newline(text))
+        after += text[position:start] + remark + text[start:start + column] + shifted(own, column)
+        position = stops
+    return after + text[position:]
 
-            # Check for children
-            if 'children' not in codex_data or not isinstance(codex_data['children'], list):
-                raise ValueError("No 'children' array found in codex file")
 
-            parent_dir = input_path_obj.parent
+def every_remark(text, line):
+    """A remark behind an include line gets a line of its own above it."""
+    path = r"""include\s*:\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:\S|[ \t]+(?![#\s]))+)"""
+    found = re.findall(r'(?:^|\s)(#[^\r\n]*)', re.sub(path, '', text, count=1))
+    indent = re.match(r' *', text)[0]
+    return ''.join(indent + remark + line for remark in found)
 
-            # Count includes
-            include_count = self._count_includes(codex_data['children'])
-            self.logger.info(f"Found {include_count} include directives in codex file")
 
-            if include_count == 0:
-                self.logger.warning("No include directives found - nothing to merge")
-                return {
-                    'success': True,
-                    'merged_count': 0,
-                    'merged_files': [],
-                    'deleted_files': [],
-                    'deleted_folders': [],
-                    'errors': ['No include directives found - nothing to merge']
-                }
+def whole_chapters(data, path, root):
+    """The sections of a file with every included chapter in its place, without
+    touching a line."""
+    if listed(data):
+        data['children'] = [
+            expected(place_of(child['include'], path.parent, root), root) if is_include(child)
+            else whole_chapters(child, path, root) if isinstance(child, dict) else child
+            for child in data['children']]
+    return data
 
-            # Resolve all includes
-            resolved_children = self._resolve_includes(
-                codex_data['children'],
-                parent_dir,
-                recursive
-            )
 
-            if dry_run:
-                # In dry run, just report what would happen
-                self.logger.info(f"[DRY RUN] Would merge {len(self.merged_files)} includes")
-                return {
-                    'success': True,
-                    'merged_count': len(self.merged_files),
-                    'merged_files': self.merged_files,
-                    'deleted_files': self.merged_files if delete_sources else [],
-                    'deleted_folders': [],
-                    'errors': self.errors
-                }
+def expected(path, root):
+    return whole_chapters(chapter(path, root)[1], path, root)
 
-            # Update the parent file
-            codex_data['children'] = resolved_children
 
-            # Update metadata
-            if 'metadata' not in codex_data:
-                codex_data['metadata'] = {}
+def plain_values(path):
+    try:
+        found = yaml.safe_load(path.read_text(encoding='utf-8'))
+    except (yaml.YAMLError, ValueError):
+        return ''
+    return one_name(json.dumps(found, ensure_ascii=False, default=str))
 
-            codex_data['metadata']['updated'] = datetime.utcnow().isoformat() + 'Z'
 
-            # Remove exploded metadata since we're imploding
-            if 'exploded' in codex_data['metadata']:
-                del codex_data['metadata']['exploded']
+def still_used(files, book, root):
+    """Merged files that another file of the project still names."""
+    used = {}
+    for path in root.rglob('*'):
+        inside = path.relative_to(root)
+        if (any(part.startswith('.') for part in inside.parts) or path in files or path == book
+                or not is_includable_file(path.name) or not path.is_file()):
+            continue
+        text = one_name(path.read_text(encoding='utf-8', errors='replace'))
+        if '\\' in text and path.suffix.lower() in ('.yaml', '.yml'):
+            text += plain_values(path)  # "caf\\u00e9" is a name too.
+        text += html.unescape(unquote(text))
+        for file in files:
+            if one_name(file.name) in text:
+                used.setdefault(file, f'{path.name} points to it too')
+    return used
 
-            # Add imploded metadata
-            codex_data['metadata']['imploded'] = {
-                'timestamp': datetime.utcnow().isoformat() + 'Z',
-                'merged_count': len(self.merged_files)
-            }
 
-            # Create backup
-            if backup:
-                backup_path = input_path_obj.with_suffix(input_path_obj.suffix + '.backup')
-                self.logger.info(f"Creating backup: {backup_path}")
-                shutil.copy2(input_path_obj, backup_path)
-
-            # Write updated parent file
-            output_format = 'json' if input_path_obj.suffix.lower() == '.json' else 'yaml'
-            self._write_codex_file(input_path_obj, codex_data, output_format)
-            self.logger.info(f"✓ Updated parent file with {len(self.merged_files)} merged nodes")
-
-            # Delete source files if requested
-            if delete_sources and self.merged_files:
-                self._delete_source_files(delete_empty_folders)
-
-            return {
-                'success': True,
-                'merged_count': len(self.merged_files),
-                'merged_files': self.merged_files,
-                'deleted_files': self.deleted_files,
-                'deleted_folders': self.deleted_folders,
-                'errors': self.errors
-            }
-
-        except Exception as e:
-            self.logger.error(f"Implode failed: {e}", exc_info=True)
-            return {
-                'success': False,
-                'merged_count': 0,
-                'merged_files': [],
-                'deleted_files': [],
-                'deleted_folders': [],
-                'errors': [str(e)] + self.errors
-            }
-
-    def _count_includes(self, children: List[Any]) -> int:
-        """Count include directives in children array."""
-        count = 0
-        for child in children:
-            if isinstance(child, dict) and 'include' in child and isinstance(child['include'], str):
-                count += 1
-        return count
-
-    def _resolve_includes(
-        self,
-        children: List[Any],
-        parent_dir: Path,
-        recursive: bool
-    ) -> List[Dict[str, Any]]:
-        """Resolve all include directives in children array."""
-        resolved: List[Dict[str, Any]] = []
-
-        for child in children:
-            if isinstance(child, dict) and 'include' in child and isinstance(child['include'], str):
-                # This is an include directive
-                include_path = child['include']
-
+def implode(book, yes=False):
+    """Returns the merged files, those that stay and why, and the folder of the copies."""
+    book = Path(book).resolve()
+    if book.suffix.lower() not in ('.yaml', '.yml'):
+        raise Stop(f'{book.name} is not a .codex.yaml file.')
+    root = find_project_root(book)
+    before, merged, gone = read(book), [], []
+    after = filled(book, root, merged, gone)
+    if not merged:
+        return [], {}, None
+    data = parse(after, book.name)
+    whole = whole_chapters(parse(before, book.name), book, root)
+    if data != whole:
+        raise Stop('The book does not come out the same.')
+    refuse_doubled_ids(data)
+    refuse_lost_lines(before + '\n' + '\n'.join(read(path) for path in merged),
+                      '\n'.join([after, *gone, *stamps(merged)]))
+    used = still_used(merged, book, root)
+    used.update({path: 'it is outside the project' for path in merged
+                 if not path.is_relative_to(root)})
+    folder = None
+    if yes:
+        folder = backup_folder(book, 'implode')
+        replace(book, before, after, folder)
+        for path in merged:
+            if path not in used:
+                copy = in_backup(folder, path)
                 try:
-                    resolved_content = self._resolve_include(include_path, parent_dir, recursive)
-                    if resolved_content:
-                        resolved.append(resolved_content)
-                    else:
-                        # Keep the include directive if resolution failed
-                        resolved.append(child)
-                except Exception as e:
-                    self.errors.append(f"Failed to resolve include \"{include_path}\": {e}")
-                    # Keep the original include directive on failure
-                    resolved.append(child)
-            else:
-                # Regular child - keep as-is, but check for nested includes if recursive
-                if recursive and isinstance(child, dict) and 'children' in child and isinstance(child['children'], list):
-                    nested_resolved = self._resolve_includes(
-                        child['children'],
-                        parent_dir,
-                        recursive
-                    )
-                    resolved.append({**child, 'children': nested_resolved})
-                else:
-                    resolved.append(child)
-
-        return resolved
-
-    def _resolve_include(
-        self,
-        include_path: str,
-        parent_dir: Path,
-        recursive: bool
-    ) -> Optional[Dict[str, Any]]:
-        """Resolve a single include directive."""
-        # Resolve the path relative to parent directory
-        # Include paths typically start with / which means relative to parent dir
-        if include_path.startswith('/'):
-            full_path = parent_dir / include_path.lstrip('/')
-        else:
-            full_path = (parent_dir / include_path).resolve()
-
-        full_path = full_path.resolve()
-
-        # Validate file exists
-        if not full_path.exists():
-            self.errors.append(f"Include file not found: {full_path}")
-            return None
-
-        # Validate it's an includable document
-        if not is_includable_file(str(full_path)):
-            self.errors.append(
-                f"Include target is not a codex or Markdown document: {full_path} "
-                f"(expected one of: {', '.join(INCLUDABLE_SUFFIXES)})"
-            )
-            return None
-
-        # Read and parse the file
-        try:
-            included_data = self._load_include(full_path)
-        except Exception as e:
-            self.errors.append(f"Failed to parse include file \"{full_path}\": {e}")
-            return None
-
-        # Track merged file
-        self.merged_files.append(str(full_path))
-        self.logger.info(f"  ✓ Resolved include: {include_path} -> {full_path}")
-
-        # Extract the entity data, removing metadata specific to standalone files
-        entity_data = self._extract_entity_data(included_data)
-
-        # Handle recursive includes if the included file has children with includes
-        if recursive and 'children' in entity_data and isinstance(entity_data['children'], list):
-            included_dir = full_path.parent
-            entity_data['children'] = self._resolve_includes(
-                entity_data['children'],
-                included_dir,
-                recursive
-            )
-
-        return entity_data
-
-    def _load_include(self, full_path: Path) -> Dict[str, Any]:
-        """Read an include target into codex data, by document kind.
-
-        Markdown is Codex Lite and goes through the Markdown converter. It must
-        never reach the YAML parser: a prose line such as "Note: this" parses
-        as a mapping, which would silently turn body text into structure.
-        """
-        content = full_path.read_text(encoding='utf-8')
-        path_str = str(full_path)
-
-        if is_markdown_file(path_str):
-            # Sibling script; importable whether or not this module was run
-            # from its own directory.
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from convert_format import CodexMarkdownConverter
-            codex_data, _warnings = CodexMarkdownConverter().convert_markdown_to_codex(
-                content, full_path.name
-            )
-            return codex_data
-
-        if path_str.lower().endswith('.json'):
-            return json.loads(content)
-
-        return yaml.safe_load(content)
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(path, copy)
+                except OSError:
+                    used[path] = 'it could not be moved'
+    return merged, used, folder
 
 
-    def _extract_entity_data(self, included_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Extract entity data from included file, removing standalone metadata."""
-        entity_data: Dict[str, Any] = {}
+def stamps(merged):
+    """The lines of /explode that are taken out again."""
+    return [found for path in merged for found in STAMP.findall(read(path).removeprefix('\ufeff'))]
 
-        # Copy all fields except metadata (which is for standalone use only)
-        for key, value in included_data.items():
-            if key == 'metadata':
-                # Skip metadata from included file
-                continue
-            entity_data[key] = value
-
-        return entity_data
-
-    def _delete_source_files(self, delete_empty_folders: bool) -> None:
-        """Delete source files after successful merge."""
-        folders_to_check: Set[str] = set()
-
-        for file_path in self.merged_files:
-            try:
-                path = Path(file_path)
-                if path.exists():
-                    path.unlink()
-                    self.deleted_files.append(file_path)
-                    self.logger.info(f"  ✓ Deleted: {file_path}")
-
-                    # Track parent folder for potential cleanup
-                    folders_to_check.add(str(path.parent))
-            except Exception as e:
-                self.errors.append(f"Failed to delete file \"{file_path}\": {e}")
-
-        # Delete empty folders if requested
-        if delete_empty_folders:
-            # Sort by depth (deepest first) to handle nested empty folders
-            sorted_folders = sorted(
-                folders_to_check,
-                key=lambda p: len(Path(p).parts),
-                reverse=True
-            )
-
-            for folder in sorted_folders:
-                try:
-                    folder_path = Path(folder)
-                    if folder_path.exists() and folder_path.is_dir():
-                        contents = list(folder_path.iterdir())
-                        if len(contents) == 0:
-                            folder_path.rmdir()
-                            self.deleted_folders.append(folder)
-                            self.logger.info(f"  ✓ Deleted empty folder: {folder}")
-                except Exception as e:
-                    # Ignore errors when checking/deleting folders
-                    self.logger.debug(f"Could not delete folder \"{folder}\": {e}")
-
-    def _write_codex_file(self, path: Path, data: Dict[str, Any], format: str) -> None:
-        """Write codex data to file with proper formatting."""
-        with open(path, 'w', encoding='utf-8') as f:
-            if format == 'yaml':
-                yaml.dump(
-                    data,
-                    f,
-                    Dumper=get_yaml_dumper_with_pipe_format(),
-                    default_flow_style=False,
-                    allow_unicode=True,
-                    sort_keys=False,
-                    width=120
-                )
-            else:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-
-    @staticmethod
-    def get_include_count(file_path: str) -> int:
-        """Get count of include directives from a codex file."""
-        try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-
-            is_json = content.strip().startswith('{')
-            data = json.loads(content) if is_json else yaml.safe_load(content)
-
-            if not data or not isinstance(data.get('children'), list):
-                return 0
-
-            count = 0
-            for child in data['children']:
-                if isinstance(child, dict) and 'include' in child:
-                    count += 1
-
-            return count
-        except Exception:
-            return 0
-
-    @staticmethod
-    def get_include_paths(file_path: str) -> List[str]:
-        """Get list of include paths from a codex file."""
-        try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-
-            is_json = content.strip().startswith('{')
-            data = json.loads(content) if is_json else yaml.safe_load(content)
-
-            if not data or not isinstance(data.get('children'), list):
-                return []
-
-            paths: List[str] = []
-            for child in data['children']:
-                if isinstance(child, dict) and 'include' in child and isinstance(child['include'], str):
-                    paths.append(child['include'])
-
-            return paths
-        except Exception:
-            return []
-
-
-# ============================================================================
-# Command-Line Interface
-# ============================================================================
 
 def main():
-    """Main entry point for command-line usage."""
-    parser = argparse.ArgumentParser(
-        description='Merge included files back into a parent codex document',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Merge all includes back into parent
-  python implode_codex.py story.codex.yaml
-
-  # Preview what would be merged (no changes made)
-  python implode_codex.py story.codex.yaml --dry-run
-
-  # Merge and delete source files
-  python implode_codex.py story.codex.yaml --delete-sources
-
-  # Also delete empty folders
-  python implode_codex.py story.codex.yaml --delete-sources --delete-empty-folders
-
-  # Recursive merge (resolve nested includes)
-  python implode_codex.py story.codex.yaml --recursive
-
-  # Combine options
-  python implode_codex.py story.codex.yaml --recursive --delete-sources -v
-        """
-    )
-
-    parser.add_argument(
-        'input_file',
-        help='Path to input codex file'
-    )
-
-    parser.add_argument(
-        '--dry-run',
-        action='store_true',
-        help='Preview what would be merged without making changes'
-    )
-
-    parser.add_argument(
-        '--delete-sources',
-        action='store_true',
-        help='Delete included files after merging them'
-    )
-
-    parser.add_argument(
-        '--delete-empty-folders',
-        action='store_true',
-        help='Delete folders that become empty after deleting source files'
-    )
-
-    parser.add_argument(
-        '--recursive',
-        action='store_true',
-        help='Resolve nested includes (includes within included files)'
-    )
-
-    parser.add_argument(
-        '--no-backup',
-        action='store_true',
-        help='Do not create backup of original file'
-    )
-
-    parser.add_argument(
-        '-v', '--verbose',
-        action='store_true',
-        help='Detailed logging'
-    )
-
+    parser = argparse.ArgumentParser(description='Put included chapters back into the book.')
+    parser.add_argument('book')
+    parser.add_argument('--yes', action='store_true',
+                        help='do it; only after the writer said yes to this run')
     args = parser.parse_args()
-
-    # Setup logging
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format='%(levelname)s: %(message)s'
-    )
-
-    # Build options
-    options = {
-        'dry_run': args.dry_run,
-        'delete_sources': args.delete_sources,
-        'delete_empty_folders': args.delete_empty_folders,
-        'recursive': args.recursive,
-        'backup': not args.no_backup,
-        'verbose': args.verbose
-    }
-
-    # Show initial info
-    print("=" * 60)
-    print("Codex Imploder - Merge Included Files")
-    print("=" * 60)
-
-    if args.dry_run:
-        print("[DRY RUN MODE - No files will be modified]")
-
-    print(f"\nInput: {args.input_file}")
-
-    # Get include info
-    include_count = CodexImploder.get_include_count(args.input_file)
-    include_paths = CodexImploder.get_include_paths(args.input_file)
-
-    print(f"Includes found: {include_count}")
-    if args.verbose and include_paths:
-        for i, path in enumerate(include_paths, 1):
-            print(f"  {i}. {path}")
-
-    print(f"\nOptions:")
-    print(f"  Recursive: {args.recursive}")
-    print(f"  Delete sources: {args.delete_sources}")
-    print(f"  Delete empty folders: {args.delete_empty_folders}")
-    print(f"  Backup: {not args.no_backup}")
-    print()
-
-    # Run imploder
-    imploder = CodexImploder()
-    result = imploder.implode(args.input_file, options)
-
-    # Print results
-    print("\n" + "=" * 60)
-    if result['success']:
-        if args.dry_run:
-            print(f"[DRY RUN] Would merge {result['merged_count']} includes")
-        else:
-            print(f"Implode complete!")
-            print(f"   Merged: {result['merged_count']} includes")
-
-        if result['merged_files']:
-            print(f"\n{'Would merge' if args.dry_run else 'Merged'} files:")
-            for file_path in result['merged_files']:
-                print(f"   - {file_path}")
-
-        if result['deleted_files']:
-            print(f"\nDeleted files:")
-            for file_path in result['deleted_files']:
-                print(f"   - {file_path}")
-
-        if result['deleted_folders']:
-            print(f"\nDeleted empty folders:")
-            for folder in result['deleted_folders']:
-                print(f"   - {folder}")
-
-        if result['errors']:
-            print(f"\nWarnings ({len(result['errors'])}):")
-            for error in result['errors']:
-                print(f"   - {error}")
+    book = Path(args.book).resolve()
+    try:
+        merged, used, folder = implode(book, args.yes)
+    except (Stop, OSError) as error:
+        print(f'Stopped. {book.name} is as it was. {reason(error)}')
+        return 1
+    if not merged:
+        print(f'{book.name} includes no other files. Nothing was changed.')
+        return 0
+    count = f'{len(merged)} file{"s" if len(merged) > 1 else ""}'
+    if args.yes:
+        print(f'Put {count} into {book.name}. All lines were compared, and none is missing.')
+        print(f'The book as it was, and the merged files: {folder}')
     else:
-        print(f"Implode failed!")
-        if result['errors']:
-            print(f"\nErrors:")
-            for error in result['errors']:
-                print(f"   - {error}")
-        sys.exit(1)
-
-    print("=" * 60)
+        print(f'Nothing was changed yet. This will put {count} into {book.name}. No word changes.')
+        print(f'First a copy of the book goes to {all_backups(book)}')
+        print('The merged files move there too. None is deleted.')
+        print(lock_question(list(locked(whole_chapters(
+            parse(read(book), book.name), book, find_project_root(book))))))
+    for path in merged:
+        why = f'  (stays: {used[path]})' if path in used else ''
+        print(f'  {path}{why}')
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

@@ -27,6 +27,10 @@ Automatically extract meaningful tags from content using text analysis.
 5. Extracts meaningful bigrams (two-word phrases)
 6. Returns top N tags with smart capitalization
 
+The new tags take the place of the tags that a chapter has. If there are tags already, ask the writer first.
+
+A copy of each changed file goes to `.chapterwise/backup/` first; Git leaves that folder out. A file with remarks (`#`) is left as it is, because they would get lost. Tell the writer which files were left, and where the copies are. The words and values of a codex file stay, but its layout can change, such as where long lines break.
+
 ## Usage
 
 ```bash

@@ -184,9 +184,9 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/index_generator.py . -v
 ## Workflow
 
 1. **Ask** about project name and structure
-2. **Generate** minimal or full index based on needs
-3. **Run generator** to scan and populate children
-4. **Run auto-fixer** on the generated index
+2. **Look** for an `index.codex.yaml`. If there is one, it is the writer's: do not write over it. Edit only the lines that the writer asks for.
+3. **Make** one if there is none: write a minimal index with patterns, or run the generator to list the files that are there. Use one way, not both. The generator stops when an index exists.
+4. **Check** the index: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py index.codex.yaml`
 5. **Commit** the index.codex.yaml file
 
 ## Common Use Cases
@@ -214,7 +214,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/index_generator.py . -v
 |-----------|----------|
 | Directory not found | "Directory not found: {path}" |
 | No codex files discovered | "No codex files found matching patterns in {path}." |
-| index.codex.yaml already exists | "Index already exists at {path}. Overwrite? (y/n)" |
+| index.codex.yaml already exists | "There is an index already: {path}. It stays as it is. Which lines should I change?" |
 | Write permission denied | "Cannot write to {path} — check file permissions." |
 | Missing PyYAML dependency | "Missing PyYAML. Install with: `pip3 install pyyaml`" |
 

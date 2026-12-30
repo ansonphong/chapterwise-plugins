@@ -81,7 +81,7 @@ Every command works in two forms. Use the namespaced form when you have other pl
 /chapterwise:import  # namespaced — always unambiguous
 ```
 
-Most commands also respond to natural language. `"import my novel"`, `"build atlas"`, and `"regenerate ids"` reach `/import`, `/atlas`, and `/format-regen-ids` respectively.
+Most commands also respond to natural language. `"import my novel"`, `"build atlas"`, and `"check ids"` reach `/import`, `/atlas`, and `/format-regen-ids` respectively.
 
 For local development, point `--plugin-dir` at the plugin directory:
 
@@ -355,7 +355,7 @@ Detects the source format, scans it for chapter structure, asks only the questio
 |---|---|
 | PDF | `pymupdf` |
 | DOCX | `python-docx` |
-| Scrivener 3 | `lxml` |
+| Scrivener 3 | `striprtf` |
 | Ulysses | none |
 | Plain text | none |
 | Folder of Markdown | none |
@@ -379,7 +379,7 @@ output-dir/
 ├── index.codex.yaml
 ├── chapter-01-the-awakening.md
 ├── chapter-02-...
-└── .backups/                # created before overwriting on re-import
+└── .chapterwise/backup/     # copies, when an import writes over a file
 ```
 
 **Examples**
@@ -399,7 +399,7 @@ output-dir/
 ```
 > Already imported. If the source hash is unchanged, reports it's up to date and does nothing. If changed, re-runs the saved converter and reports only the deltas.
 
-**Notes** — For 20+ chapters, conversion parallelizes across subagents. A chapter that fails conversion is retried with a different heading pattern, split strategy, or encoding; if it still fails it's flagged for manual review and the rest continue. Validation auto-fixes missing fields, bad UUIDs, and orphaned files; anything unfixable stops the run and is reported with the exact file and error.
+**Notes** — For 20+ chapters, conversion parallelizes across subagents. A chapter that fails conversion is retried with a different heading pattern, split strategy, or encoding; if it still fails it's flagged for manual review and the rest continue. Validation adds missing fields, ids and word counts; everything else is reported with the exact file and error. Markdown chapters keep their ids and fields. Chapters with the same title each get a file.
 
 ---
 
@@ -429,7 +429,7 @@ Pick this when you know the source is a `.scriv` bundle. Pick `/import` for anyt
 ```
 > Full binder import with labels, status, keywords, and synopsis preserved.
 
-**Notes** — Scrivener 3 only. Requires `lxml` and a valid `.scrivx` manifest inside the bundle. If RTF conversion fails on specific documents, export those as plain text from Scrivener first.
+**Notes** — Scrivener 3 only. Requires `striprtf` (`pip install striprtf`) and a valid `.scrivx` manifest inside the bundle. If RTF conversion fails on specific documents, export those as plain text from Scrivener first.
 
 ---
 
@@ -875,35 +875,28 @@ research/trickster-gods/
 
 #### `/format`
 
-**Format content as Codex — or repair a codex file.**
+**Format content as Codex.**
 
 ```
 /format [file.codex.yaml]
 ```
 
-Two jobs in one command: turn arbitrary content into well-formed Codex, and fix existing Codex that has drifted. With a file argument it repairs; without one it creates from whatever you describe.
+Turns whatever you describe into well-formed Codex. With a file argument it says what is broken in that file, and changes only what you ask for.
 
-Applies the universal structure, picks a sensible `type`, generates real UUID v4 IDs and ISO-8601 timestamps (never placeholders), suggests child nodes and tags, and knows the full V1.3 content array — item types, `width` layout, and the include resolver.
+Applies the universal structure, picks a sensible `type`, generates real UUID v4 IDs and ISO-8601 timestamps (never placeholders), and knows the full V1.3 content array — item types, `width` layout, and the include resolver.
 
-Then it always runs the auto-fixer, which repairs missing metadata blocks, invalid or missing UUIDs, duplicate IDs within a file, legacy fields, malformed attribute and relation structures, long-string formatting, and timecode calculations:
+A check then says what is broken: a missing or doubled id, or a field that is not as the format says. It never writes a file:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py file.codex.yaml
 ```
-
-| Auto-fixer flag | Effect |
-|---|---|
-| `-r`, `--recursive` | Fix a whole directory |
-| `-d`, `--dry-run` | Preview only |
-| `--re-id` | Regenerate every ID |
-| `-v`, `--verbose` | Detailed output |
 
 **Examples**
 
 ```
 /format notes.codex.yaml
 ```
-> Repairs an existing file and reports exactly what changed.
+> Says what is broken in the file. Nothing changes until you ask for a change.
 
 ```
 /format
@@ -941,7 +934,7 @@ Adds and validates ChapterWise frontmatter on plain Markdown — the flat altern
 
 Display title resolves in order: `name` → `title` → first `# H1` → filename.
 
-The helper generates a UUID for a missing or invalid `id`, extracts `name` from the H1 or filename, defaults `type: document`, and recalculates `word_count`.
+The helper adds a missing `id` and keeps the one you have, extracts `name` from the H1 or filename, defaults `type: document`, and recalculates `word_count`. A copy of each changed file goes to `.chapterwise/backup/` first. A file with remarks (`#`) in its fields is left as it is.
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lite_helper.py document.md
@@ -1147,7 +1140,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/index_generator.py . --include-md
 ```
 /index
 ```
-> Interviews on project name and structure, generates and auto-fixes the index, offers to commit.
+> Interviews on project name and structure, generates the index, offers to commit. An index that is there already is never written over.
 
 **Notes** — `/import` generates an index for you; reach for `/index` when bootstrapping a project by hand or when your structure changed enough that discovery patterns need rewriting. Never specify `type` on children — it's detected from the file extension. Remember that `status` does not inherit.
 
@@ -1163,36 +1156,19 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/index_generator.py . --include-md
 /explode [file.codex.yaml] [--types type1,type2]
 ```
 
-Extracts children into standalone files and replaces each in the parent with an `include:` directive. Smaller files, cleaner diffs, parallel editing.
-
-```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character,location
-```
+Moves chapters into files of their own and leaves an `include:` line in the place of each, in the same order. Smaller files, cleaner diffs, parallel editing. Only you can start it. It first says what will happen and asks.
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--types` | all direct children | Comma-separated types to extract |
+| `--types` | all direct children | Comma-separated types to move |
 | `--output-pattern` | `./{type}s/{name}.codex.yaml` | Placeholders: `{type}`, `{name}`, `{id}`, `{index}` |
-| `--format` | `yaml` | `yaml` or `json` |
-| `--dry-run` | off | Preview only |
-| `--no-backup` | off | Skip backing up the original |
-| `--no-auto-fix` | off | Skip auto-fixing extracted files |
-| `--force` | off | Overwrite existing output files |
-| `-v` | off | Verbose |
 
-**Examples**
+**Example**
 
 ```
 /explode story.codex.yaml --types character,location
 ```
-> Characters land in `./characters/`, locations in `./locations/`, each an `include:` in the parent.
-
-```
-/explode story.codex.yaml --types character --dry-run
-```
-> Shows exactly what would be extracted, writes nothing.
-
-**Notes** — Existing output files are skipped rather than overwritten unless you pass `--force`. The parent gets a `metadata.exploded` stamp recording timestamp, types, and count.
+> Characters land in `./characters/`, locations in `./locations/`, each an `include:` in the book.
 
 ---
 
@@ -1204,42 +1180,9 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types 
 /implode [file.codex.yaml]
 ```
 
-The inverse of `/explode`. Resolves every `include:` and inlines the referenced content.
+The way back from `/explode`. Puts every included file in the place of its `include:` line, with the files that these include. Only you can start it. It first says what will happen and asks.
 
-```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py story.codex.yaml --dry-run -v
-```
-
-| Flag | Effect |
-|---|---|
-| `--recursive` | Resolve includes inside included files |
-| `--delete-sources` | Delete the merged files afterward |
-| `--delete-empty-folders` | Clean up folders left empty |
-| `--dry-run` | Preview only |
-| `--no-backup` | Skip backing up the parent |
-| `-v` | Verbose |
-
-**Examples**
-
-```
-/implode story.codex.yaml --dry-run -v
-```
-> Preview the merge before committing to it.
-
-```
-/implode project.codex.yaml --recursive --delete-sources --delete-empty-folders
-```
-> Full consolidation back to a single file.
-
-```bash
-cp project.codex.yaml project-dist.codex.yaml
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/implode_codex.py project-dist.codex.yaml --recursive
-```
-> Build a self-contained distribution copy without touching the working project.
-
-**Round-trip fidelity** — Structural content (id, type, name, body, attributes, children, relations) survives explode → implode faithfully. Two things don't: an included file's own `metadata` block is dropped on merge (it exists for standalone use), and the parent's stamp toggles between `metadata.exploded` and `metadata.imploded` rather than accumulating both. YAML comments and formatting are not guaranteed.
-
-**Notes** — A missing included file is skipped with a warning, not a hard failure. Run the auto-fixer afterward to confirm the merged file validates.
+**Nothing gets lost** — Both commands move whole lines. Words, ids and remarks stay. First a true copy of the book goes to `.chapterwise/backup/`, which Git leaves out. Then the result is compared with the book, and only then is the book changed. If a chapter has no id, if two have the same id, or if a link would break, the command stops and the book stays as it was. `/implode` deletes no files: it moves the merged ones to the folder of the copy.
 
 ---
 
@@ -1284,7 +1227,6 @@ Upgrades a Codex Lite file to full Codex when you need children or relations.
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py input.md --to-codex
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py input.md --to-codex --format json
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py input.md --to-codex --delete-original
 ```
 
 Frontmatter maps to codex fields; `author`, `last_updated`, `description`, and `license` move into `metadata`; anything unrecognized becomes an `attributes` entry. The first `# H1` becomes the title if frontmatter didn't set one; the rest becomes `body`.
@@ -1294,9 +1236,9 @@ Frontmatter maps to codex fields; `author`, `last_updated`, `description`, and `
 ```
 /convert-to-codex chapter-01.md
 ```
-> Produces `chapter-01.codex.yaml`, then offers to auto-fix it.
+> Produces `chapter-01.codex.yaml`. The Markdown file stays.
 
-**Notes** — No frontmatter means the whole file is treated as body content. A name collision prompts before overwriting.
+**Notes** — No frontmatter means the whole file is treated as body content. A file that is there already is never written over.
 
 ---
 
@@ -1362,7 +1304,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/tag_generator.py chapter.md --count 5 --mi
 ```
 > Fewer tags, looser threshold — right for short pieces.
 
-**Notes** — Short content produces nothing at the default threshold; drop `--min-count` to 1 or 2. Modular projects need `--follow-includes` or the children aren't scanned.
+**Notes** — New tags take the place of the old ones. Short content produces nothing at the default threshold; drop `--min-count` to 1 or 2. Modular projects need `--follow-includes` or the children aren't scanned. A copy of each changed file goes to `.chapterwise/backup/` first. A file with remarks (`#`) is left as it is.
 
 ---
 
@@ -1389,52 +1331,31 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/word_count.py story.codex.yaml --dry-run
 | `--no-markdown` | Skip `.md` files when processing a directory |
 | `-d`, `--dry-run` | Preview only |
 
+A copy of each changed file goes to `.chapterwise/backup/` first. A file with remarks (`#`) is left as it is.
+
 ---
 
 #### `/format-folder`
 
-**Auto-fix every codex file in a folder.**
+**Say what is broken in the codex files of a folder.**
 
 ```
 /format-folder [folder_path]
 ```
 
-Batch form of the auto-fixer.
-
-```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/folder --recursive --include-md
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/folder --recursive --dry-run
-```
-
-| Flag | Effect |
-|---|---|
-| `-r`, `--recursive` | Include subdirectories |
-| `--include-md` | Also process `.md` as Codex Lite |
-| `--re-id` | Regenerate all IDs |
-| `-d`, `--dry-run` | Preview only |
-| `-v` | Verbose |
-
-Processes `.codex.yaml`, `.codex.yml`, `.codex.json`, and `.codex`. A file that can't be written is skipped individually rather than aborting the batch.
+Reads every codex file and names what it finds: files that cannot be read, sections without an id or with a doubled one, links by id that lead nowhere, and fields that are not as the format says. It changes nothing. Before 3.0.1 it repaired files by itself, which broke links between chapters and dropped remarks.
 
 ---
 
 #### `/format-regen-ids`
 
-**Regenerate every ID in a file.**
+**Say which ids are missing or doubled.**
 
 ```
 /format-regen-ids [file.codex.yaml]
 ```
 
-Forces new UUIDs for every `id` and `targetId`, including valid ones. For forking a project, duplicating a chapter, or cleaning up after copy-paste left you with collisions.
-
-```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py file.codex.yaml --re-id
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/project --re-id --recursive
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py file.codex.yaml --re-id --dry-run
-```
-
-> **Relations pointing outside the regeneration scope break, and nothing repairs them.** IDs within the scope stay internally consistent, so relations inside a single run survive. A `targetId` in another file that wasn't part of the run now points at an ID that no longer exists — you fix those by hand. Run with `--recursive` across the whole project to keep cross-file relations intact.
+It changes nothing. Other chapters point to the ids of today, so new ids for a whole file would break those links.
 
 ---
 
@@ -1672,7 +1593,7 @@ Per-format import dependencies, installed only if you need them:
 |---|---|
 | PDF | `pymupdf` |
 | DOCX | `python-docx` |
-| Scrivener | `lxml` |
+| Scrivener | `striprtf` |
 | HTML | `beautifulsoup4` |
 
 `/import` checks for what it needs and offers to install it.

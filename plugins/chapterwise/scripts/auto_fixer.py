@@ -3,24 +3,13 @@
 Auto-Fix Service for Codex Integrity Issues
 Automatically repairs common integrity problems in codex files.
 
-This service can be used:
-1. As a library service (imported by the app)
-2. As a command-line tool (run standalone)
+As a library it works on data in memory, for documents that a script has just
+made. On the command line it only reports. It never writes a file:
 
-Command-line usage:
-    python auto_fixer.py <file_or_directory> [--recursive] [--dry-run] [--verbose]
-
-Examples:
-    # Fix a single file
-    python auto_fixer.py /path/to/file.codex.yaml
-
-    # Fix all files in a directory recursively
-    python auto_fixer.py /path/to/directory --recursive
-
-    # Dry run (show what would be fixed without making changes)
-    python auto_fixer.py /path/to/file.codex.yaml --dry-run
+    python auto_fixer.py <file_or_folder> [--recursive] [--include-md]
 """
 
+import json
 import uuid
 import re
 import os
@@ -31,7 +20,7 @@ from typing import Dict, List, Any, Tuple, Optional
 from datetime import datetime
 from pathlib import Path
 
-# Schema validation (optional, for --validate flag)
+# Schema validation (optional)
 try:
     from schema_validator import validate_codex
     HAS_SCHEMA_VALIDATOR = True
@@ -856,103 +845,6 @@ class CodexAutoFixer:
 
         return check_time_patterns(content)
 
-    def write_fixed_codex(self, codex, fixed_content: Dict[Any, Any], file_path: str = None) -> None:
-        """
-        Write the fixed codex content back to the file.
-
-        Works in both web app and CLI contexts:
-        - Web app: Uses versioning system and database commits
-        - CLI: Falls back to direct file writing
-
-        Args:
-            codex: Codex model instance (can be None in CLI mode)
-            fixed_content: Fixed codex content
-            file_path: Optional file path for CLI mode (required if codex is None)
-        """
-        try:
-            # Try web app imports first
-            from app.services.version_service import CodexVersionService
-            from app.services.codex_file_manager import CodexFileManager
-            from app import db
-
-            # Web app mode - use versioning system
-            self.logger.info("Using web app mode with versioning")
-
-            # Create a version backup before applying auto-fix
-            version_service = CodexVersionService()
-
-            # Create description of fixes applied
-            fix_description = f"Auto-fix applied: {len(self.fixes_applied)} issues resolved"
-            if self.fixes_applied:
-                # Include first few fix descriptions
-                fix_summary = "; ".join(self.fixes_applied[:3])
-                if len(self.fixes_applied) > 3:
-                    fix_summary += f" (and {len(self.fixes_applied) - 3} more)"
-                fix_description = f"Auto-fix: {fix_summary}"
-
-            # Save current version as backup before auto-fix
-            backup_result = version_service.save_current_version(
-                codex,
-                fix_description,
-                version_type='patch'
-            )
-
-            if backup_result['success']:
-                self.logger.info(f"Created version backup {backup_result['version_number']} before auto-fix for codex {codex.id}")
-            else:
-                self.logger.warning(f"Failed to create version backup before auto-fix: {backup_result.get('error', 'Unknown error')}")
-
-            # Write the fixed content
-            file_manager = CodexFileManager()
-            file_manager.write_codex_content(codex, fixed_content)
-
-            # Update file metadata to reflect the fix
-            if codex.file_metadata:
-                codex.file_metadata['last_auto_fix'] = datetime.utcnow().isoformat()
-                codex.file_metadata['fixes_applied'] = len(self.fixes_applied)
-                if backup_result['success']:
-                    codex.file_metadata['auto_fix_backup_version'] = backup_result['version_number']
-
-            db.session.commit()
-
-            self.logger.info(f"Successfully wrote auto-fixed codex data for {codex.id}")
-
-        except ImportError:
-            # CLI mode - fall back to direct file writing
-            import yaml
-
-            self.logger.info("Web app not available, using CLI mode for file writing")
-
-            # Determine file path
-            output_path = file_path
-            if not output_path and codex:
-                # Try to get file path from codex object
-                output_path = getattr(codex, 'file_path', None) or (
-                    codex.get_file_path() if hasattr(codex, 'get_file_path') else None
-                )
-
-            if not output_path:
-                raise ValueError("No file path available for writing. Provide file_path parameter in CLI mode.")
-
-            # Custom YAML representer for multiline strings
-            def str_representer(dumper, data):
-                """Custom representer that uses pipe syntax for multiline strings."""
-                if '\n' in data or len(data) > 80:
-                    return dumper.represent_scalar('tag:yaml.org,2002:str', data, style='|')
-                return dumper.represent_scalar('tag:yaml.org,2002:str', data)
-
-            yaml.add_representer(str, str_representer)
-
-            # Write fixed content directly to file
-            with open(output_path, 'w', encoding='utf-8') as f:
-                yaml.dump(fixed_content, f, default_flow_style=False, allow_unicode=True, sort_keys=False, width=120)
-
-            self.logger.info(f"Successfully wrote auto-fixed codex data to {output_path} (CLI mode)")
-
-        except Exception as e:
-            self.logger.error(f"Error writing auto-fixed codex data: {e}", exc_info=True)
-            raise
-
     def _attempt_file_recovery(self, codex) -> Optional[Dict[Any, Any]]:
         """
         Attempt to recover and fix malformed JSON/YAML files.
@@ -1159,414 +1051,120 @@ class CodexAutoFixer:
 
 
 # ============================================================================
-# Codex Lite (Markdown) Auto-Fixer
+# Command line: report only
 # ============================================================================
 
-class CodexLiteFixer:
-    """
-    Auto-fixer for Codex Lite (Markdown) files with YAML frontmatter.
-    Spec: https://chapterwise.app/docs/codex/format/codex-format
-    """
-
-    def __init__(self):
-        self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
-        self.fixes_applied = []
-
-    def auto_fix_codex_lite(self, text: str, file_name: str = None) -> Tuple[str, List[str]]:
-        """
-        Auto-fix a Codex Lite (Markdown) document.
-
-        Args:
-            text: Raw markdown text with YAML frontmatter
-            file_name: Optional filename for extracting name fallback
-
-        Returns:
-            Tuple of (fixed_text, list_of_fixes_applied)
-        """
-        self.fixes_applied = []
-
-        try:
-            frontmatter, body = self._extract_frontmatter(text)
-
-            # Fix missing name
-            if 'name' not in frontmatter and 'title' not in frontmatter:
-                h1 = self._extract_h1_from_markdown(body)
-                if h1:
-                    frontmatter['name'] = h1
-                    self.fixes_applied.append(f"Added missing 'name' from H1: '{h1}'")
-                elif file_name:
-                    name_from_file = Path(file_name).stem
-                    if name_from_file.endswith('.codex'):
-                        name_from_file = name_from_file[:-6]
-                    frontmatter['name'] = name_from_file
-                    self.fixes_applied.append(f"Added missing 'name' from filename: '{name_from_file}'")
-                else:
-                    frontmatter['name'] = 'Untitled'
-                    self.fixes_applied.append("Added missing 'name' with default: 'Untitled'")
-
-            # Fix missing or invalid ID
-            if 'id' not in frontmatter or not isinstance(frontmatter.get('id'), str):
-                frontmatter['id'] = str(uuid.uuid4())
-                self.fixes_applied.append(f"Added missing 'id': '{frontmatter['id']}'")
-            elif not self._is_valid_uuid(frontmatter['id']):
-                old_id = frontmatter['id']
-                frontmatter['id'] = str(uuid.uuid4())
-                self.fixes_applied.append(f"Fixed invalid UUID format: '{old_id}' → '{frontmatter['id']}'")
-
-            # Ensure type field exists
-            if 'type' not in frontmatter or not isinstance(frontmatter.get('type'), str):
-                frontmatter['type'] = 'document'
-                self.fixes_applied.append("Added missing 'type' field: 'document'")
-
-            # Update word count
-            word_count = self._count_words(body)
-            old_word_count = frontmatter.get('word_count')
-            if old_word_count != word_count:
-                frontmatter['word_count'] = word_count
-                if old_word_count is None:
-                    self.fixes_applied.append(f"Added 'word_count': {word_count}")
-                else:
-                    self.fixes_applied.append(f"Updated 'word_count': {old_word_count} → {word_count}")
-
-            # Serialize back to markdown
-            fixed_text = self._serialize_markdown(frontmatter, body)
-
-            return fixed_text, self.fixes_applied
-
-        except Exception as e:
-            self.logger.error(f"Error during Codex Lite auto-fix: {e}", exc_info=True)
-            return text, self.fixes_applied
-
-    def _extract_frontmatter(self, text: str) -> Tuple[Dict[str, Any], str]:
-        """Extract YAML frontmatter from markdown text."""
-        import yaml
-
-        trimmed = text.lstrip()
-
-        # Check for frontmatter delimiter
-        if not trimmed.startswith('---'):
-            return {}, text
-
-        # Find the closing delimiter
-        after_first = trimmed[3:]
-        end_index = after_first.find('\n---')
-
-        if end_index == -1:
-            return {}, text
-
-        frontmatter_text = after_first[:end_index]
-        body_start = 3 + end_index + 4  # "---" + content + "\n---"
-        body = trimmed[body_start:].strip()
-
-        try:
-            frontmatter = yaml.safe_load(frontmatter_text) or {}
-            return frontmatter, body
-        except yaml.YAMLError:
-            return {}, text
-
-    def _extract_h1_from_markdown(self, text: str) -> Optional[str]:
-        """Extract first H1 heading from markdown text."""
-        match = re.search(r'^#\s+(.+)$', text, re.MULTILINE)
-        return match.group(1).strip() if match else None
-
-    def _count_words(self, text: str) -> int:
-        """Count words in text."""
-        if not text or not isinstance(text, str):
-            return 0
-        return len([w for w in text.split() if w])
-
-    def _is_valid_uuid(self, uuid_str: str) -> bool:
-        """Check if string is a valid UUID v4."""
-        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-        return bool(re.match(uuid_pattern, uuid_str.lower()))
-
-    def _serialize_markdown(self, frontmatter: Dict[str, Any], body: str) -> str:
-        """Serialize frontmatter and body back to markdown format."""
-        import yaml
-
-        if not frontmatter:
-            return body
-
-        # Custom representer for clean YAML output
-        def str_representer(dumper, data):
-            if '\n' in data or len(data) > 80:
-                return dumper.represent_scalar('tag:yaml.org,2002:str', data, style='|')
-            return dumper.represent_scalar('tag:yaml.org,2002:str', data)
-
-        yaml.add_representer(str, str_representer)
-
-        fm_yaml = yaml.dump(frontmatter, default_flow_style=False, allow_unicode=True, sort_keys=False).strip()
-        return f"---\n{fm_yaml}\n---\n\n{body}"
-
-
-# ============================================================================
-# Command-Line Interface Functions
-# ============================================================================
-
-def is_markdown_file(file_path: str) -> bool:
-    """Check if file is a markdown file."""
-    return file_path.lower().endswith('.md')
-
-
-def is_codex_file(file_path: str) -> bool:
-    """Check if file is a codex file."""
-    lower = file_path.lower()
-    return any(lower.endswith(ext) for ext in ['.codex.yaml', '.codex.yml', '.codex.json', '.codex'])
-
-
-def fix_single_file(file_path: str, dry_run: bool = False, verbose: bool = False,
-                    regenerate_all_ids: bool = False, validate: bool = False) -> bool:
-    """
-    Fix a single codex or markdown file.
-
-    Args:
-        file_path: Path to the codex or markdown file
-        dry_run: If True, only show what would be fixed without making changes
-        verbose: If True, show detailed logging
-        regenerate_all_ids: If True, regenerate ALL IDs even if they're valid
-        validate: If True, validate output against JSON schema after fixing
-
-    Returns:
-        True if successful, False otherwise
-    """
-    try:
-        import yaml
-
-        # Setup logging
-        if verbose:
-            logging.basicConfig(level=logging.DEBUG)
-        else:
-            logging.basicConfig(level=logging.INFO)
-
-        is_md = is_markdown_file(file_path)
-        file_type = "Codex Lite (Markdown)" if is_md else "Codex"
-
-        print(f"{'[DRY RUN] ' if dry_run else ''}{'[RE-ID MODE] ' if regenerate_all_ids and not is_md else ''}Processing [{file_type}]: {file_path}")
-
-        # Check if file exists
-        if not os.path.exists(file_path):
-            print(f"❌ Error: File not found: {file_path}")
-            return False
-
-        # Read file
-        with open(file_path, 'r', encoding='utf-8') as f:
-            raw_text = f.read()
-
-        # Handle Markdown (Codex Lite) files
-        if is_md:
-            fixer = CodexLiteFixer()
-            fixed_text, fixes = fixer.auto_fix_codex_lite(raw_text, file_path)
-
-            if not fixes:
-                print("✅ No fixes needed")
-                return True
-
-            # Show fixes
-            print(f"\n📝 Fixes applied ({len(fixes)}):")
-            for i, fix in enumerate(fixes, 1):
-                print(f"  {i}. {fix}")
-
-            # Write fixed content (unless dry run)
-            if not dry_run:
-                with open(file_path, 'w', encoding='utf-8') as f:
-                    f.write(fixed_text)
-                print(f"✅ Fixed file written: {file_path}")
-            else:
-                print("\n🔍 Dry run - no changes made")
-
-            return True
-
-        # Handle YAML/JSON Codex files
-        content = yaml.safe_load(raw_text)
-
-        # Create auto-fixer and fix content
-        fixer = CodexAutoFixer()
-        fixed_content, fixes = fixer.auto_fix_codex(None, content, regenerate_all_ids=regenerate_all_ids)
-
-        if not fixes:
-            print("✅ No fixes needed")
-            return True
-
-        # Show fixes
-        print(f"\n📝 Fixes applied ({len(fixes)}):")
-        for i, fix in enumerate(fixes, 1):
-            print(f"  {i}. {fix}")
-
-        # Validate against schema if requested
-        if validate and HAS_SCHEMA_VALIDATOR:
-            is_valid, val_errors = validate_codex(fixed_content)
-            if not is_valid:
-                print(f"\n⚠️ Schema validation warnings ({len(val_errors)}):")
-                for error in val_errors[:5]:
-                    print(f"  - {error}")
-            else:
-                print("✅ Schema validation passed")
-
-        # Write fixed content (unless dry run)
-        if not dry_run:
-            # Custom YAML representer for multiline strings
-            def str_representer(dumper, data):
-                """Custom representer that uses pipe syntax for multiline strings."""
-                if '\n' in data or len(data) > 80:
-                    # Use literal block scalar (|) for multiline or long strings
-                    return dumper.represent_scalar('tag:yaml.org,2002:str', data, style='|')
-                return dumper.represent_scalar('tag:yaml.org,2002:str', data)
-
-            yaml.add_representer(str, str_representer)
-
-            # Write fixed content with custom formatting
-            with open(file_path, 'w', encoding='utf-8') as f:
-                yaml.dump(fixed_content, f, default_flow_style=False, allow_unicode=True, sort_keys=False, width=120)
-
-            print(f"✅ Fixed file written: {file_path}")
-        else:
-            print("\n🔍 Dry run - no changes made")
-
-        return True
-
-    except Exception as e:
-        print(f"❌ Error processing file: {e}")
-        if verbose:
-            import traceback
-            traceback.print_exc()
-        return False
-
-
-def fix_directory(directory_path: str, recursive: bool = False, dry_run: bool = False,
-                  verbose: bool = False, regenerate_all_ids: bool = False,
-                  include_markdown: bool = False, validate: bool = False) -> Tuple[int, int]:
-    """
-    Fix all codex files in a directory.
-
-    Args:
-        directory_path: Path to directory
-        recursive: If True, process subdirectories recursively
-        dry_run: If True, only show what would be fixed without making changes
-        verbose: If True, show detailed logging
-        regenerate_all_ids: If True, regenerate ALL IDs even if they're valid
-        include_markdown: If True, also process .md files as Codex Lite
-        validate: If True, validate output against JSON schema after fixing
-
-    Returns:
-        Tuple of (successful_count, failed_count)
-    """
-    print(f"{'[DRY RUN] ' if dry_run else ''}{'[RE-ID MODE] ' if regenerate_all_ids else ''}Processing directory: {directory_path}")
-    print(f"{'Recursive mode enabled' if recursive else 'Non-recursive mode'}")
-    if include_markdown:
-        print("Including Markdown files (Codex Lite)")
-    print()
-
-    # Find all codex files
-    codex_extensions = ['.codex.yaml', '.codex.yml', '.codex.json', '.codex']
-    if include_markdown:
-        codex_extensions.append('.md')
-
-    codex_files = []
-
-    if recursive:
-        for root, dirs, files in os.walk(directory_path):
-            for file in files:
-                if any(file.endswith(ext) for ext in codex_extensions):
-                    codex_files.append(os.path.join(root, file))
-    else:
-        for file in os.listdir(directory_path):
-            file_path = os.path.join(directory_path, file)
-            if os.path.isfile(file_path) and any(file.endswith(ext) for ext in codex_extensions):
-                codex_files.append(file_path)
-
-    if not codex_files:
-        print("⚠️ No codex files found")
-        return 0, 0
-
-    print(f"Found {len(codex_files)} codex file(s)\n")
-
-    # Process each file
-    successful = 0
-    failed = 0
-
-    for i, file_path in enumerate(codex_files, 1):
-        print(f"\n[{i}/{len(codex_files)}] ", end="")
-        if fix_single_file(file_path, dry_run, verbose, regenerate_all_ids, validate):
-            successful += 1
-        else:
-            failed += 1
-
-    # Summary
-    print(f"\n{'='*60}")
-    print(f"Summary:")
-    print(f"  ✅ Successful: {successful}")
-    print(f"  ❌ Failed: {failed}")
-    print(f"  📁 Total: {len(codex_files)}")
-    print(f"{'='*60}")
-
-    return successful, failed
+def chapters(path: Path, recursive: bool, include_markdown: bool) -> List[Path]:
+    """The codex files of a folder, without hidden folders."""
+    endings = ('.codex.yaml', '.codex.yml', '.codex.json', '.codex') + (('.md',) if include_markdown else ())
+    return [found for found in sorted(path.rglob('*') if recursive else path.iterdir())
+            if found.is_file() and found.name.lower().endswith(endings)
+            and not any(part.startswith('.') for part in found.relative_to(path).parts)]
+
+
+def listed(section: Dict[str, Any], field: str) -> list:
+    return section[field] if isinstance(section.get(field), list) else []
+
+
+def sections(node: Any):
+    """Every section of a chapter, also those inside others."""
+    if isinstance(node, dict) and 'include' not in node:
+        yield node
+        for child in listed(node, 'children'):
+            yield from sections(child)
+
+
+def targets(node: Any):
+    """Every link by id, wherever it stands."""
+    if isinstance(node, dict):
+        if node.get('targetId') and not isinstance(node['targetId'], (dict, list)):
+            yield node['targetId']
+        node = node.values()
+    if not isinstance(node, str) and hasattr(node, '__iter__'):
+        for item in node:
+            yield from targets(item)
+
+
+def findings(data: Any) -> List[str]:
+    """What is broken in one file. An id is good when it is there and is unique."""
+    if not isinstance(data, dict):
+        return ['This is not a codex file.']
+    found, seen = [], set()
+    for section in sections(data):
+        name = section.get('name') or section.get('title') or section.get('id') or 'a section without a name'
+        if not section.get('id'):
+            found.append(f'"{name}" has no id.')
+        elif str(section['id']) in seen:
+            found.append(f'"{name}" has the id {section["id"]}, and so has another section.')
+        seen.add(str(section.get('id')))
+    if HAS_SCHEMA_VALIDATOR:
+        found += [f'Not as the format says: {error}' for error in validate_codex(data)[1]]
+    return found
+
+
+def read_front(path: Path) -> Any:
+    """The fields of a file, or an error that names the line."""
+    import yaml
+    text = path.read_text(encoding='utf-8')
+    if path.suffix.lower() == '.md':
+        front = re.match(r'\ufeff?---[ \t]*\n(.*?)\n---', text, re.S)
+        return yaml.safe_load(front[1]) if front else {}
+    if path.suffix.lower() == '.json':
+        return json.loads(text)
+    return yaml.safe_load(text)
 
 
 def main():
-    """Main entry point for command-line usage."""
+    """Say what is broken. This command never writes a file."""
     parser = argparse.ArgumentParser(
-        description='Auto-fix Codex files (YAML, JSON, and Markdown)',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Fix a single file
-  python auto_fixer.py /path/to/file.codex.yaml
-
-  # Fix a Codex Lite (Markdown) file
-  python auto_fixer.py /path/to/file.md
-
-  # Fix all files in a directory recursively
-  python auto_fixer.py /path/to/directory --recursive
-
-  # Include markdown files when processing directories
-  python auto_fixer.py /path/to/directory -r --include-md
-
-  # Dry run (show what would be fixed without making changes)
-  python auto_fixer.py /path/to/file.codex.yaml --dry-run
-
-  # Regenerate ALL IDs (even valid ones)
-  python auto_fixer.py /path/to/file.codex.yaml --re-id
-
-  # Verbose output
-  python auto_fixer.py /path/to/file.codex.yaml --verbose
-        """
-    )
-
-    parser.add_argument('path', help='Path to codex file or directory')
-    parser.add_argument('-r', '--recursive', action='store_true', help='Process directories recursively')
-    parser.add_argument('-d', '--dry-run', action='store_true', help='Show what would be fixed without making changes')
-    parser.add_argument('-v', '--verbose', action='store_true', help='Show detailed logging')
-    parser.add_argument('--re-id', action='store_true', help='Regenerate ALL IDs (even valid ones)')
-    parser.add_argument('--include-md', action='store_true', help='Include .md files as Codex Lite when processing directories')
-    parser.add_argument('--validate', action='store_true',
-                        help='Validate output against JSON schema after fixing')
-
+        description='Say what is broken in codex files. Nothing is changed.')
+    parser.add_argument('path', help='A chapter or a folder')
+    parser.add_argument('-r', '--recursive', action='store_true', help='also the folders inside')
+    parser.add_argument('--include-md', action='store_true', help='also Markdown chapters')
+    # Older command pages still send these. They must not change a file.
+    for old in ('--dry-run', '-d', '--re-id', '--verbose', '-v', '--validate'):
+        parser.add_argument(old, action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
-
-    # Check if path exists
-    if not os.path.exists(args.path):
-        print(f"❌ Error: Path not found: {args.path}")
-        sys.exit(1)
-
-    # Process file or directory
-    if os.path.isfile(args.path):
-        success = fix_single_file(args.path, args.dry_run, args.verbose, args.re_id, args.validate)
-        sys.exit(0 if success else 1)
-    elif os.path.isdir(args.path):
-        successful, failed = fix_directory(
-            args.path,
-            args.recursive,
-            args.dry_run,
-            args.verbose,
-            args.re_id,
-            args.include_md,
-            args.validate
-        )
-        sys.exit(0 if failed == 0 else 1)
-    else:
-        print(f"❌ Error: Invalid path: {args.path}")
-        sys.exit(1)
+    path = Path(args.path)
+    if not path.exists():
+        print(f'{path} was not found.')
+        return 1
+    if args.re_id:
+        print('New ids are not given any more. Other chapters point to the ids of today, '
+              'and those links would lead nowhere.')
+    files = [path] if path.is_file() else chapters(path, args.recursive, args.include_md)
+    ids, links, count = set(), [], 0
+    for file in files:
+        try:
+            data = read_front(file)
+            found = findings(data) if file.suffix.lower() != '.md' else []
+        except Exception as error:
+            data, found = None, [f'This file cannot be read: {error}']
+        links += [(file, target) for target in targets(data)]
+        for section in sections(data):
+            ids.add(str(section.get('id')))
+        if found:
+            count += len(found)
+            print(f'\n{file}')
+            for line in found:
+                print(f'  - {line}')
+    if path.is_dir() and args.recursive:
+        if not args.include_md:
+            # They are not checked, but links may lead to them.
+            for file in chapters(path, True, True):
+                if file.suffix.lower() == '.md':
+                    try:
+                        ids.update(str(section.get('id')) for section in sections(read_front(file)))
+                    except Exception:
+                        pass
+        lost = [(file, target) for file, target in links if str(target) not in ids]
+        count += len(lost)
+        for file, target in lost:
+            print(f'\n{file}\n  - A link leads to {target}, and no section has this id.')
+    print(f'\n{len(files)} file{"" if len(files) == 1 else "s"} read, '
+          f'{count or "nothing"} found. Nothing was changed: this command only reports.')
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

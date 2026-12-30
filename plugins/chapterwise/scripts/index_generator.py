@@ -429,6 +429,10 @@ Examples:
         print("\nDry run - no files written")
     else:
         output_path = args.output or str(root_path / "index.codex.yaml")
+        if os.path.exists(output_path):
+            print(f"\n{output_path} is there already. Nothing was changed.")
+            print("It can hold patterns, styles and an order that this command does not know.")
+            sys.exit(1)
 
         if generator.write_index(index, output_path):
             print(f"\nIndex written to: {output_path}")

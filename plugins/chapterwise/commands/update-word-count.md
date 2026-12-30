@@ -65,6 +65,8 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/word_count.py story.codex.yaml -v
 | `--no-markdown` | Skip `.md` files in directories |
 | `-v`, `--verbose` | Detailed output |
 
+A copy of each changed file goes to `.chapterwise/backup/` first; Git leaves that folder out. A file with remarks (`#`) is left as it is, because they would get lost. Tell the writer which files were left, and where the copies are. The words and values of a codex file stay, but its layout can change, such as where long lines break.
+
 ## How It Works
 
 ### For Codex Files (.codex.yaml)
@@ -136,7 +138,7 @@ With `--follow-includes`, the script will:
 ## Example Output
 
 ```
-[DRY RUN] Updating word counts
+Updating word counts
 File: story.codex.yaml
 
 Entities updated: 12

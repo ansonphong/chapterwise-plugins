@@ -189,6 +189,8 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lite_helper.py document.md --dry-run
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lite_helper.py document.md --init
 ```
 
+A copy of each changed file goes to `.chapterwise/backup/` first. A file whose frontmatter has remarks (`#`) is left as it is. Run it on files that were there before only when the writer asks.
+
 ## What the Helper Fixes
 
 | Issue | Fix Applied |
@@ -196,7 +198,6 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lite_helper.py document.md --init
 | Missing `id` | Generates UUID |
 | Missing `name` | Extracts from H1 or filename |
 | Missing `type` | Adds `type: document` |
-| Invalid UUID | Regenerates valid UUID |
 | Word count | Calculates and updates `word_count` |
 | No frontmatter | Adds minimal frontmatter (with `--init`) |
 

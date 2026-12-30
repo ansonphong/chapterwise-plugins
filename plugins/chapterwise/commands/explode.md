@@ -1,235 +1,82 @@
 ---
 description: "Split a codex file into separate child files"
-allowed-tools: Read, Grep, Glob, Bash, Write, Edit
-triggers:
-  - explode codex
-  - split codex
-  - modularize codex
-  - extract children
-  - break up codex
+allowed-tools: Read, Bash, AskUserQuestion
+disable-model-invocation: true
 argument-hint: "[file.codex.yaml] [--types type1,type2]"
 ---
 
-# Codex Exploder - Modularize Large Files
+# Give chapters files of their own
 
-Extract children from a codex file into separate standalone files and replace them with `include:` directives. This enables true modularity, team collaboration, and git-friendly smaller files.
+Moves the chapters of one codex file into files of their own. The book keeps an `include:` line in the place of each chapter, in the same order.
 
-## When to Apply
+The chapters are moved as whole lines. Words, ids, remarks and line ends stay. Only the spaces in front of a line can change, and empty lines beside an `include:` line. Nothing is fixed or renamed on the way.
 
-Apply this command when the user asks to:
-- Split a large codex file into separate files per child element
-- Modularize a monolithic codex document for team collaboration
-- Extract specific child types into their own files
-- Organize codex children into type-based folder structures
+## Steps
 
-## Script Location
+Follow them in this order. Never skip step 2.
 
-```
-${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py
-```
+1. Run it without `--yes`. This changes nothing. It says which files will be made, and where the copy of the book will go.
 
-## Quick Start
+   ```bash
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character,location
+   ```
 
-```bash
-# Extract all characters and locations
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character,location
+2. Tell the writer in plain words what will happen and where the copy will be. If the output names chapters where the writer set AI NO TOUCH, name them too. Then ask with AskUserQuestion. A yes counts for this run only.
 
-# Preview without making changes
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character --dry-run
+3. After a yes, run the same command with `--yes`.
 
-# Extract ALL direct children
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml
-```
+4. Tell the writer which files were made, and the full path of the copy.
 
-## What It Does
+If the output starts with "Stopped", nothing was changed. Tell the writer the reason. Do not work around it, and do not move the chapters by hand.
 
-1. **Reads** the input codex file
-2. **Extracts** matching children based on type filter
-3. **Creates** standalone codex files for each extracted child
-4. **Replaces** extracted children with `include:` directives
-5. **Runs auto-fixer** on all extracted files (unless disabled)
-6. **Creates backup** of original file (unless disabled)
+## Options
 
-## Before/After Example
+| Option | What it does | Without it |
+|------|-------------|---------|
+| `--types` | Only chapters of these types, with commas | All children |
+| `--output-pattern` | Where the files go: `{type}`, `{name}`, `{id}`, `{index}` | `./{type}s/{name}.codex.yaml` |
+| `--yes` | Does it. Only after the writer's yes to this run | Only says what will happen |
 
-**Before (story.codex.yaml):**
+With `--output-pattern "./{name}.codex.yaml"` the new files stay beside the book. Links to pictures and other files then keep working.
+
+## Before and after
+
 ```yaml
-metadata:
-  formatVersion: "1.3"
-
-id: story-001
-type: story
-
 children:
+  # The hero of the story
   - id: char-001
     type: character
     name: "Hero"
     body: |
       The protagonist of our story...
-
-  - id: loc-001
-    type: location
-    name: "Castle"
-    body: |
-      An ancient fortress...
-
   - id: chapter-001
     type: chapter
     name: "Chapter 1"
 ```
 
-**Run:** `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character,location`
+With `--types character`:
 
-**After (story.codex.yaml):**
 ```yaml
-metadata:
-  formatVersion: "1.3"
-  exploded:
-    timestamp: "2026-01-24T..."
-    extracted_types: ["character", "location"]
-    extracted_count: 2
-
-id: story-001
-type: story
-
 children:
-  - include: "/characters/Hero.codex.yaml"
-  - include: "/locations/Castle.codex.yaml"
+  # The hero of the story
+  - include: "./characters/Hero.codex.yaml"
   - id: chapter-001
     type: chapter
     name: "Chapter 1"
 ```
 
-**New files created:**
-- `./characters/Hero.codex.yaml`
-- `./locations/Castle.codex.yaml`
+## What keeps the book safe
 
-## Command-Line Usage
+- A true copy of the book goes to `.chapterwise/backup/` in the project first, in a new folder each time. Git leaves that folder out, so the copy is on this computer only.
+- The new files are read back and compared with the book, field by field and line by line, before the book itself is changed.
+- It stops, and names the chapter, when a chapter has no id, when two have the same id, when a link would break in the new folder, or when anything does not come out the same. It never writes over a file.
 
-```bash
-# Basic: extract specific types
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character,location
+## AI NO TOUCH
 
-# Custom output pattern with placeholders
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character --output-pattern "./nodes/{type}/{name}.codex.yaml"
+A book that says nothing about AI NO TOUCH counts as locked, so the writer is asked every time. The lock lines themselves move with the chapters.
 
-# Preview what would be extracted (no changes made)
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character --dry-run
+This protects against mistakes. It cannot stop an AI that runs the script by itself with `--yes`.
 
-# Extract ALL direct children (no type filter)
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml
+## To go back
 
-# Disable auto-fix on extracted files
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character --no-auto-fix
-
-# Force overwrite existing files
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character --force
-
-# Verbose output
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml -v
-```
-
-## Output Pattern Placeholders
-
-| Placeholder | Description | Example |
-|-------------|-------------|---------|
-| `{type}` | Node's type field | `character`, `location` |
-| `{name}` | Node's name (sanitized) | `hero-character` |
-| `{id}` | Node's ID | `a1b2c3d4-...` |
-| `{index}` | Position in children array | `0`, `1`, `2` |
-
-**Default pattern:** `./{type}s/{name}.codex.yaml`
-
-## Options Reference
-
-| Flag | Description | Default |
-|------|-------------|---------|
-| `--types` | Comma-separated types to extract | All children |
-| `--output-pattern` | Path pattern with placeholders | `./{type}s/{name}.codex.yaml` |
-| `--format` | Output format: `yaml` or `json` | `yaml` |
-| `--dry-run` | Preview without making changes | `false` |
-| `--no-backup` | Skip backup of original file | Creates backup |
-| `--no-auto-fix` | Skip auto-fixer on extracted files | Runs auto-fix |
-| `--force` | Overwrite existing files | Skip existing |
-| `-v, --verbose` | Detailed logging | Quiet |
-
-## Python API Usage
-
-```python
-from explode_codex import CodexExploder
-
-exploder = CodexExploder()
-
-result = exploder.explode(
-    input_path="story.codex.yaml",
-    types=["character", "location"],
-    output_pattern="./{type}s/{name}.codex.yaml",
-    options={
-        "dry_run": False,
-        "backup": True,
-        "format": "yaml",
-        "verbose": True,
-        "auto_fix": True,
-        "force": False
-    }
-)
-
-if result["success"]:
-    print(f"Extracted {result['extracted_count']} nodes")
-    for file_path in result["extracted_files"]:
-        print(f"  - {file_path}")
-else:
-    print(f"Failed: {result['errors']}")
-```
-
-## Workflow Pattern
-
-```
-1. Build your codex with all content inline
-2. When it gets large, run explode to modularize:
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py myproject.codex.yaml --types character,location
-3. Edit individual files as needed
-4. Parent file auto-includes them via include directives
-5. Run auto-fixer on edits as usual
-```
-
-## Tips
-
-- **Start with `--dry-run`** to preview what will be extracted
-- **Use type-based folders** like `./characters/`, `./locations/` for organization
-- **Extracted files are complete codex files** - they can be loaded independently
-- **Include paths use `/`** for repo-relative or `./` for file-relative
-- **Backup files** are created with `.backup` extension by default
-- **Run auto-fixer** after exploding to ensure all files are valid
-
-## Common Use Cases
-
-| Scenario | Command |
-|----------|---------|
-| Extract all characters | `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character` |
-| Extract characters and locations | `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --types character,location` |
-| Extract everything | `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml` |
-| Preview extraction | `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --dry-run` |
-| Custom folder structure | `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/explode_codex.py story.codex.yaml --output-pattern "./content/{type}/{name}.codex.yaml"` |
-
----
-
-## Error Handling
-
-| Situation | Response |
-|-----------|----------|
-| File not found | "File not found: {path}" |
-| No children to extract | "No children found in {path} matching the specified types." |
-| Output file already exists | "File already exists: {output_path} — use --force to overwrite." |
-| Invalid YAML/JSON syntax | "Cannot parse {path} — check for syntax errors." |
-| Missing PyYAML dependency | "Missing PyYAML. Install with: `pip3 install pyyaml`" |
-
-## Language Rules
-
-Follow `${CLAUDE_PLUGIN_ROOT}/references/language-rules.md` for all shared rules.
-
-| Phase | Verb | Example |
-|-------|------|---------|
-| Start | Scanning | "Scanning {file} for children..." |
-| Processing | Slicing | "Slicing {N} children into separate files..." |
-| Completion | Done | "Done. {N} files extracted to {folder}." |
+Put the copy in the place of the book, without `.backup` at the end of its name, and remove the new files. Or use `/implode`.

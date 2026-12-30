@@ -50,6 +50,8 @@ CONFIG = {
 # ---------------------------------------------------------------------------
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(script_dir, "common"))
+from chapter_text import read_text, with_text  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -59,21 +61,6 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 def emit(event: dict) -> None:
     """Write a JSON progress event to stdout."""
     print(json.dumps(event, ensure_ascii=False), flush=True)
-
-
-def read_text_file(path: str) -> str:
-    """Read a text file, detecting encoding with a fallback to utf-8."""
-    # Try common encodings in order
-    encodings = ["utf-8-sig", "utf-8", "latin-1", "cp1252"]
-    for enc in encodings:
-        try:
-            with open(path, "r", encoding=enc) as fh:
-                return fh.read()
-        except (UnicodeDecodeError, LookupError):
-            continue
-    # Final fallback: replace undecodable bytes
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return fh.read()
 
 
 def run_common(script_name: str, input_data: dict) -> dict:
@@ -130,55 +117,6 @@ def slugify(title: str) -> str:
 # ---------------------------------------------------------------------------
 # Chapter extraction
 # ---------------------------------------------------------------------------
-
-def extract_chapter_content(text: str, chapters: list) -> list:
-    """
-    Given detected chapter metadata (with start/end byte offsets) and the
-    original text, attach 'content' and 'word_count' to each chapter dict.
-    Returns a new list of enriched chapter dicts.
-    """
-    enriched = []
-    for ch in chapters:
-        start = ch.get("start", 0)
-        end = ch.get("end", len(text))
-        raw = text[start:end]
-
-        # Strip the heading line itself from the body so the .md file starts
-        # with body prose rather than repeating the title.
-        lines = raw.splitlines()
-        title_line = ch.get("title", "").strip()
-
-        # The first non-empty line is always the heading — strip it.
-        # Use the full first line as the chapter title (the detector may only
-        # have captured a prefix like "Chapter 1" when the line reads
-        # "Chapter 1: The Beginning").
-        first_nonempty_idx = None
-        for idx, line in enumerate(lines):
-            if line.strip():
-                first_nonempty_idx = idx
-                break
-
-        if first_nonempty_idx is not None:
-            first_line = lines[first_nonempty_idx].strip()
-            # Prefer the full first line as title when the detected title is
-            # a proper prefix of it (e.g. custom_pattern matched "Chapter 1"
-            # but the full line is "Chapter 1: The Beginning").
-            if first_line.startswith(title_line):
-                title_line = first_line
-            body_lines = lines[first_nonempty_idx + 1:]
-        else:
-            body_lines = lines
-
-        content = "\n".join(body_lines).strip()
-
-        enriched.append({
-            **ch,
-            "title": title_line,
-            "content": content,
-            "word_count": word_count(content),
-        })
-    return enriched
-
 
 def filter_chapters(chapters: list, min_words: int, skip_sections: list) -> tuple:
     """
@@ -238,7 +176,7 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     emit({"event": "progress", "step": 1, "message": "Reading source file"})
     if not os.path.isfile(source):
         raise FileNotFoundError(f"Source file not found: {source}")
-    text = read_text_file(source)
+    text = read_text(source)
     emit({"event": "progress", "step": 1, "message": f"Read {len(text)} characters"})
 
     # --- Step 2: Detect chapters ---
@@ -259,7 +197,7 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     })
 
     # Enrich chapters with actual content
-    enriched = extract_chapter_content(text, raw_chapters)
+    enriched = with_text(text, raw_chapters, cfg.get("min_chapter_words", 1))
 
     # --- Step 3: Analyse structure ---
     emit({"event": "progress", "step": 3, "message": "Analysing structure"})
@@ -276,7 +214,7 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     # --- Filter chapters ---
     special_sections, chapters = filter_chapters(
         enriched,
-        min_words=cfg.get("min_chapter_words", 50),
+        min_words=0,
         skip_sections=cfg.get("skip_sections", []),
     )
 
@@ -318,6 +256,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "total_words": total_words,
         "output_dir": output_dir,
     }
+    if writer_result.get("copies"):
+        result["copies"] = writer_result["copies"]
     emit(result)
     return result
 

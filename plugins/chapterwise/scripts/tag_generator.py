@@ -34,6 +34,13 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional, Set
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import careful_yaml
+from keep_copy import Saver
+
+# One for the whole run, so that all copies are in one folder.
+saver = Saver('generate-tags')
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,6 +93,8 @@ class TagGenerator:
         self.files_modified: List[str] = []
         self.errors: List[str] = []
         self.processed_files: Set[str] = set()
+        self.dry_run = False
+        self.left = False  # A file was left as it is, because it could not be done.
 
     def _normalize_token(self, word: str) -> str:
         """Normalize a token (lowercase, trim, basic plural removal)."""
@@ -279,13 +288,9 @@ class TagGenerator:
             # Generate tags from body
             generated_tags = self.compute_tags_from_markdown(body, max_tags, min_count)
 
-            if generated_tags:
-                # Convert to appropriate format
-                if output_format == 'simple':
-                    obj['tags'] = [t['name'] for t in generated_tags]
-                else:
-                    obj['tags'] = generated_tags
-
+            tags = [t['name'] for t in generated_tags] if output_format == 'simple' else generated_tags
+            if tags and obj.get('tags') != tags:
+                obj['tags'] = tags
                 was_modified = True
                 self.entities_updated += 1
                 self.total_tags_generated += len(generated_tags)
@@ -333,18 +338,15 @@ class TagGenerator:
             return
 
         try:
-            import yaml
-
             with open(file_path, 'r', encoding='utf-8') as f:
                 content = f.read()
 
             is_json = file_path.lower().endswith('.json')
 
             if is_json:
-                import json
-                data = json.loads(content)
+                data = careful_yaml.load_json(content)
             else:
-                data = yaml.safe_load(content)
+                data = careful_yaml.load(content)
 
             parent_dir = os.path.dirname(file_path)
             was_modified = self._update_tags_in_object(
@@ -353,69 +355,20 @@ class TagGenerator:
 
             if was_modified:
                 self._write_codex_file(file_path, data, 'json' if is_json else 'yaml')
-                self.files_modified.append(file_path)
-                logger.info(f"Updated included file: {file_path}")
 
         except Exception as e:
-            self.errors.append(f"Failed to process include '{file_path}': {e}")
+            self.left = True
+            self.errors.append(f"{file_path}: {e}")
 
     def _write_codex_file(self, file_path: str, data: Dict[str, Any], fmt: str):
-        """Write codex data to file with proper formatting."""
-        import yaml
-
+        """Write codex data to file, after a true copy."""
         if fmt == 'json':
             import json
-            with open(file_path, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            saver.save(file_path, json.dumps(data, indent=2, ensure_ascii=False))
         else:
-            # Create custom Dumper to avoid modifying global yaml state
-            class CodexDumper(yaml.SafeDumper):
-                pass
-
-            def str_representer(dumper, s):
-                if '\n' in s or len(s) > 80:
-                    return dumper.represent_scalar('tag:yaml.org,2002:str', s, style='|')
-                return dumper.represent_scalar('tag:yaml.org,2002:str', s)
-
-            CodexDumper.add_representer(str, str_representer)
-
-            with open(file_path, 'w', encoding='utf-8') as f:
-                yaml.dump(data, f, Dumper=CodexDumper, default_flow_style=False, allow_unicode=True, sort_keys=False, width=120)
-
-    def _extract_frontmatter(self, content: str) -> Tuple[Dict[str, Any], str]:
-        """Extract YAML frontmatter from markdown content."""
-        import yaml
-
-        frontmatter: Dict[str, Any] = {}
-        body = content
-
-        trimmed = content.lstrip()
-        if trimmed.startswith('---'):
-            # Find the closing delimiter
-            after_first = trimmed[3:]
-            end_index = after_first.find('\n---')
-
-            if end_index != -1:
-                fm_text = after_first[:end_index]
-                body_start = 3 + end_index + 4  # "---" + content + "\n---"
-                body = trimmed[body_start:].strip()
-
-                try:
-                    frontmatter = yaml.safe_load(fm_text) or {}
-                except yaml.YAMLError as e:
-                    logger.warning(f"Failed to parse frontmatter: {e}")
-
-        return frontmatter, body
-
-    def _serialize_markdown(self, frontmatter: Dict[str, Any], body: str) -> str:
-        """Serialize frontmatter and body back to markdown format."""
-        import yaml
-
-        if not frontmatter:
-            return body
-
-        fm_yaml = yaml.dump(frontmatter, default_flow_style=False, allow_unicode=True, sort_keys=False).strip()
-        return f"---\n{fm_yaml}\n---\n\n{body}"
+            saver.save(file_path, careful_yaml.dump(data))
+        if not self.dry_run:
+            self.files_modified.append(file_path)
 
     def _generate_tags_markdown(
         self,
@@ -430,43 +383,24 @@ class TagGenerator:
 
         Returns True if the file was modified.
         """
-        try:
-            with open(input_path, 'r', encoding='utf-8') as f:
-                content = f.read()
+        with open(input_path, 'r', encoding='utf-8', newline='') as f:
+            frontmatter, body = careful_yaml.split_markdown(f.read())
 
-            frontmatter, body = self._extract_frontmatter(content)
-
-            # If no frontmatter, we can't add tags properly
-            if not frontmatter:
-                self.errors.append(f"No frontmatter found in: {input_path}")
-                return False
-
-            # Generate tags from body content
-            generated_tags = self.compute_tags_from_markdown(body, max_tags, min_count)
-
-            if not generated_tags:
-                return False
-
-            # Convert to appropriate format
-            if output_format == 'simple':
-                frontmatter['tags'] = [t['name'] for t in generated_tags]
-            else:
-                frontmatter['tags'] = generated_tags
-
-            self.entities_updated += 1
-            self.total_tags_generated += len(generated_tags)
-
-            if not dry_run:
-                # Write back to file
-                new_content = self._serialize_markdown(frontmatter, body)
-                with open(input_path, 'w', encoding='utf-8') as f:
-                    f.write(new_content)
-
-            return True
-
-        except Exception as e:
-            self.errors.append(f"Failed to process markdown file '{input_path}': {e}")
+        # If no frontmatter, we can't add tags properly
+        if not frontmatter:
+            self.errors.append(f"No frontmatter found in: {input_path}")
             return False
+
+        generated_tags = self.compute_tags_from_markdown(body, max_tags, min_count)
+        tags = [t['name'] for t in generated_tags] if output_format == 'simple' else generated_tags
+        if not tags or frontmatter.get('tags') == tags:
+            return False
+
+        frontmatter['tags'] = tags
+        saver.save(input_path, careful_yaml.join_markdown(frontmatter, body))
+        self.entities_updated += 1
+        self.total_tags_generated += len(tags)
+        return True
 
     def generate_tags(
         self,
@@ -489,10 +423,10 @@ class TagGenerator:
         self.files_modified = []
         self.errors = []
         self.processed_files = set()
+        self.dry_run = saver.dry_run = dry_run
+        self.left = False
 
         try:
-            import yaml
-
             if not os.path.exists(input_path):
                 raise FileNotFoundError(f"Input file not found: {input_path}")
 
@@ -508,7 +442,7 @@ class TagGenerator:
                     self.files_modified.append(input_path)
 
                 return {
-                    'success': True,
+                    'success': not self.left,
                     'entities_updated': self.entities_updated,
                     'total_tags_generated': self.total_tags_generated,
                     'files_modified': self.files_modified,
@@ -522,10 +456,9 @@ class TagGenerator:
             is_json = input_path.lower().endswith('.json')
 
             if is_json:
-                import json
-                codex_data = json.loads(file_content)
+                codex_data = careful_yaml.load_json(file_content)
             else:
-                codex_data = yaml.safe_load(file_content)
+                codex_data = careful_yaml.load(file_content)
 
             if not codex_data or not isinstance(codex_data, dict):
                 raise ValueError("Invalid codex file structure")
@@ -535,12 +468,11 @@ class TagGenerator:
                 codex_data, parent_dir, max_tags, min_count, output_format, follow_includes
             )
 
-            if was_modified and not dry_run:
+            if was_modified:
                 self._write_codex_file(input_path, codex_data, 'json' if is_json else 'yaml')
-                self.files_modified.append(input_path)
 
             return {
-                'success': True,
+                'success': not self.left,
                 'entities_updated': self.entities_updated,
                 'total_tags_generated': self.total_tags_generated,
                 'files_modified': self.files_modified,
@@ -552,7 +484,7 @@ class TagGenerator:
                 'success': False,
                 'entities_updated': 0,
                 'total_tags_generated': 0,
-                'files_modified': [],
+                'files_modified': self.files_modified,
                 'errors': [str(e)] + self.errors
             }
 
@@ -627,12 +559,18 @@ Examples:
             for e in result['errors']:
                 print(f"  - {e}")
 
+        saver.tell()
+
         if result['entities_updated'] == 0:
-            print("\nNo tags generated (body fields may be too short or words don't meet minimum count)")
+            print("\nNo new tags (the tags are up to date, or the text is too short for the minimum count)")
 
         sys.exit(0)
     else:
-        print(f"Failed: {result['errors'][0] if result['errors'] else 'Unknown error'}")
+        for error in result['errors']:
+            print(f"Failed: {error}")
+        for file in result['files_modified']:
+            print(f"Changed: {file}")
+        saver.tell()
         sys.exit(1)
 
 

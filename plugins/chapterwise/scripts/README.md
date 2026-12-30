@@ -58,16 +58,6 @@ Output: `{"success": true, "output_dir": "./my-novel/", "message": "..."}`
 echo '{"input_file": "story.codex.yaml", "format": "markdown"}' | python3 convert_format.py
 ```
 
-**`implode_codex.py`** — Merge included files back into parent Codex
-```bash
-echo '{"input_file": "story.codex.yaml", "delete_sources": false}' | python3 implode_codex.py
-```
-
-**`explode_codex.py`** — Extract Codex children into separate files
-```bash
-echo '{"input_file": "story.codex.yaml", "types": ["character", "location"]}' | python3 explode_codex.py
-```
-
 ### Analysis & Metadata
 
 **`analysis_writer.py`** — Write analysis results to .analysis.json files
@@ -106,12 +96,6 @@ echo '{"genre": "literary_fiction"}' | python3 module_loader.py recommend
 ```
 Commands: `list`, `get <name>`, `courses`, `recommend`
 
-**`auto_fixer.py`** — Auto-fix Codex V1.3 integrity issues
-```bash
-echo '{"file": "story.codex.yaml", "dry_run": false}' | python3 auto_fixer.py
-```
-Output: `{"fixed": true, "fixes": [...]}`
-
 ---
 
 ## CLI (argparse)
@@ -120,21 +104,21 @@ These scripts use standard command-line arguments and are designed for batch ope
 
 ### Codex & Format Tools
 
-**`explode_codex.py`** — Extract Codex children into separate files
+**`explode_codex.py`** — Give chapters files of their own
 ```bash
-python3 explode_codex.py story.codex.yaml --types character,location
-python3 explode_codex.py story.codex.yaml --types character --dry-run
-python3 explode_codex.py story.codex.yaml --types character --output-pattern "./nodes/{type}/{name}.codex.yaml"
+python3 explode_codex.py story.codex.yaml --types character,location        # says what will happen
+python3 explode_codex.py story.codex.yaml --types character,location --yes  # does it
 ```
-Options: `--types`, `--output-pattern`, `--dry-run`, `--no-auto-fix`
+Options: `--types`, `--output-pattern`, `--yes`
 
-**`implode_codex.py`** — Merge included files back into parent Codex
+**`implode_codex.py`** — Put included files back into the book
 ```bash
 python3 implode_codex.py story.codex.yaml
-python3 implode_codex.py story.codex.yaml --delete-sources
-python3 implode_codex.py story.codex.yaml --dry-run --recursive
+python3 implode_codex.py story.codex.yaml --yes
 ```
-Options: `--delete-sources`, `--dry-run`, `--recursive`, `--delete-empty-folders`
+Options: `--yes`
+
+Both use `move_chapters.py`: whole lines are moved, a copy is kept in `.chapterwise/backup/`, and the result is compared before the book is changed.
 
 **`index_generator.py`** — Generate index.codex.yaml files by scanning directory
 ```bash
@@ -145,13 +129,14 @@ Options: `--dry-run`, `--include-md`, `-v`
 
 ### Integrity & Metadata
 
-**`auto_fixer.py`** — Auto-fix Codex V1.3 integrity issues
+**`auto_fixer.py`** — Say what is broken in codex files. It never writes a file
 ```bash
 python3 auto_fixer.py /path/to/file.codex.yaml
-python3 auto_fixer.py /path/to/directory --recursive
-python3 auto_fixer.py /path/to/file.codex.yaml --dry-run
+python3 auto_fixer.py /path/to/directory --recursive --include-md
 ```
-Options: `--recursive`, `--dry-run`, `--verbose`
+Options: `--recursive`, `--include-md`
+
+**`keep_copy.py`** — Shared. A true copy goes to `.chapterwise/backup/` before a script writes over a file, and a file with remarks is left as it is
 
 **`lite_helper.py`** — Validate and fix Markdown YAML frontmatter (Codex Lite)
 ```bash
@@ -176,34 +161,6 @@ python3 word_count.py /path/to/codex --recursive
 python3 word_count.py story.codex.yaml --follow-includes
 ```
 Options: `--recursive`, `--follow-includes`
-
-### Scrivener Import Tools
-
-**`scrivener_import.py`** — Convert Scrivener projects to Codex formats (main orchestrator)
-```bash
-python3 scrivener_import.py /path/to/Project.scriv
-python3 scrivener_import.py /path/to/Project.scriv --format markdown --output ./output
-python3 scrivener_import.py /path/to/Project.scriv --dry-run --verbose
-```
-Options: `--format` (markdown, yaml, json), `--output`, `--dry-run`, `--verbose`, `--quiet`
-
-**`scrivener_parser.py`** — Parse Scrivener .scrivx XML structure
-```bash
-python3 scrivener_parser.py /path/to/Project.scriv
-```
-
-**`rtf_converter.py`** — Convert RTF to Markdown/HTML
-```bash
-python3 rtf_converter.py input.rtf --output output.md
-python3 rtf_converter.py input.rtf --method pandoc
-```
-Methods: `striprtf` (default), `pandoc`, `raw`
-
-**`scrivener_file_writer.py`** — Write Scrivener content to disk
-```bash
-python3 scrivener_file_writer.py --format markdown --output ./output
-```
-Formats: markdown (Codex Lite), yaml (.codex.yaml), json (.codex.json)
 
 ### Utility Scripts
 
@@ -283,15 +240,13 @@ output = json.loads(result.stdout)
 ### Chained Operations
 ```bash
 # Extract characters, generate tags, count words
-python3 explode_codex.py story.codex.yaml --types character
+python3 explode_codex.py story.codex.yaml --types character --yes
 python3 tag_generator.py story/characters/*.codex.yaml
 python3 word_count.py story --recursive
 ```
 
 ### Batch Processing
 ```bash
-# Fix and validate all codex files
-for file in **/*.codex.yaml; do
-  echo "{\"file\": \"$file\", \"dry_run\": false}" | python3 auto_fixer.py
-done
+# Say what is broken in all codex files
+python3 auto_fixer.py . --recursive
 ```

@@ -1,78 +1,27 @@
 ---
-description: "Regenerate all IDs in a codex file"
-allowed-tools: Read, Grep, Glob, Bash, Write, Edit
+description: "Say which ids are missing or doubled in a codex file"
+allowed-tools: Read, Bash
 triggers:
-  - regenerate ids
-  - regen ids
-  - new ids
-  - fresh ids
   - duplicate ids
+  - check ids
   - chapterwise:format-regen-ids
 argument-hint: "[file.codex.yaml]"
 ---
 
-# Regenerate All IDs
+# Check the ids
 
-Regenerate ALL IDs in a codex file, even if they're already valid. This is useful when:
-- Duplicating/forking content that needs unique IDs
-- Ensuring completely fresh IDs after import
-- Resetting IDs after copy/paste operations
+Says which sections of a chapter have no id, or share one. It changes nothing.
 
-## Usage
+Before 3.0.1 this command gave every section a new id. Other chapters point to the ids of today, so those links led nowhere afterwards. That is why it only reports now.
 
-Run the auto-fixer with the `--re-id` flag:
+## Steps
 
-```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py <file.codex.yaml> --re-id
-```
+1. Run it. If no file is named, ask which one.
 
-### Options
+   ```bash
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py <file.codex.yaml>
+   ```
 
-```bash
-# Regenerate IDs in a single file
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/file.codex.yaml --re-id
+2. Tell the writer which sections have no id or share one. Say that nothing was changed.
 
-# Dry run (preview without changes)
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/file.codex.yaml --re-id --dry-run
-
-# Regenerate IDs in all files in a directory
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/directory --re-id --recursive
-
-# Verbose output
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/file.codex.yaml --re-id --verbose
-```
-
-## What Gets Regenerated
-
-- All `id` fields on nodes/entities
-- All `targetId` fields in relations
-
-## Workflow
-
-1. User asks to regenerate IDs or mentions duplicating content
-2. If no file specified, ask which file
-3. Run the auto-fixer with `--re-id` flag
-4. Report the number of IDs regenerated
-5. Warn user that relation targetIds now point to new IDs (may need manual update if referencing external files)
-
----
-
-## Error Handling
-
-| Situation | Response |
-|-----------|----------|
-| File not found | "File not found: {path}" |
-| Invalid YAML/JSON syntax | "Cannot parse {path} — check for syntax errors." |
-| No IDs found to regenerate | "No id or targetId fields found in {path}." |
-| Write permission denied | "Cannot write to {path} — check file permissions." |
-| Missing PyYAML dependency | "Missing PyYAML. Install with: `pip3 install pyyaml`" |
-
-## Language Rules
-
-Follow `${CLAUDE_PLUGIN_ROOT}/references/language-rules.md` for all shared rules.
-
-| Phase | Verb | Example |
-|-------|------|---------|
-| Start | Scanning | "Scanning {file} for IDs..." |
-| Processing | Slicing | "Slicing old IDs... regenerating {N} fresh UUIDs." |
-| Completion | Done | "Done. {N} IDs regenerated in {file}." |
+3. If the writer asks for new ids, for example in a copy of a chapter, say first that links to the old ids will lead nowhere. Then change only the lines that the writer named.

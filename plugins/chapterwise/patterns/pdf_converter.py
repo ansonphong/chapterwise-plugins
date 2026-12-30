@@ -11,12 +11,12 @@ Optional fields:
     "config": {
         "chapter_pattern": "^Chapter\\s+\\d+",
         "part_pattern": null,
-        "page_header_pattern": "^\\d+$",
+        "page_header_pattern": null,
         "page_footer_pattern": null,
-        "skip_pages": [1, 2],
-        "min_chapter_words": 500,
+        "skip_pages": [],
+        "min_chapter_words": 1,
         "special_sections": ["Prologue", "Epilogue"],
-        "skip_sections": ["Dedication", "About the Author"],
+        "skip_sections": [],
         "output_format": "markdown",
         "structure": "flat"
     }
@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 
 # ---------------------------------------------------------------------------
 # Default configuration
@@ -41,12 +42,12 @@ import sys
 CONFIG = {
     "chapter_pattern": r"^Chapter\s+\d+",
     "part_pattern": None,
-    "page_header_pattern": r"^\d+$",
+    "page_header_pattern": None,
     "page_footer_pattern": None,
-    "skip_pages": [1, 2],
-    "min_chapter_words": 500,
+    "skip_pages": [],
+    "min_chapter_words": 1,
     "special_sections": ["Prologue", "Epilogue"],
-    "skip_sections": ["Dedication", "About the Author"],
+    "skip_sections": [],
     "output_format": "markdown",
     "structure": "flat",
 }
@@ -56,6 +57,10 @@ CONFIG = {
 # ---------------------------------------------------------------------------
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(script_dir, "common"))
+from chapter_text import with_text  # noqa: E402
+sys.path.insert(0, os.path.join(script_dir, "..", "scripts"))
+from keep_copy import add_file  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +225,36 @@ def _line_matches_pattern(line: str, pattern: str) -> bool:
         return False
 
 
+def without_page_edges(pages: list, header_pattern: str, footer_pattern: str) -> list:
+    """
+    Take page numbers, headers and footers out of the pages: [(page number, lines)].
+
+    Only the first and the last line of a page can go. A number goes when it counts on
+    with the pages, on three pages or more, so a chapter called 7 stays, and so do years.
+    """
+    def edges(lines):
+        filled = [at for at, line in enumerate(lines) if line.strip()]
+        return {filled[0], filled[-1]} if filled else set()
+
+    counting = Counter(int(lines[at]) - number for number, lines in pages for at in edges(lines)
+                       if re.fullmatch(r"\s*[0-9]{1,5}\s*", lines[at]))
+    texts = []
+    for number, lines in pages:
+        kept = []
+        for at, line in enumerate(lines):
+            if at in edges(lines):
+                if re.fullmatch(r"\s*[0-9]{1,5}\s*", line) and counting[int(line) - number] >= 3 \
+                        and int(line) <= len(pages) + 50:
+                    continue
+                if at == min(edges(lines)) and _line_matches_pattern(line, header_pattern):
+                    continue
+                if at == max(edges(lines)) and _line_matches_pattern(line, footer_pattern):
+                    continue
+            kept.append(line)
+        texts.append("\n".join(kept))
+    return texts
+
+
 def extract_text_from_pdf(pdf_path: str, cfg: dict) -> tuple:
     """
     Open a PDF and extract plain text, stripping headers, footers, and page
@@ -288,28 +323,14 @@ def extract_text_from_pdf(pdf_path: str, cfg: dict) -> tuple:
         else:
             page_text = page.get_text("text")
 
-        # Strip headers and footers line by line
-        lines = page_text.splitlines()
-        cleaned_lines = []
-        for line in lines:
-            stripped = line.strip()
-            if not stripped:
-                cleaned_lines.append("")
-                continue
-            if header_pattern and _line_matches_pattern(stripped, header_pattern):
-                continue
-            if footer_pattern and _line_matches_pattern(stripped, footer_pattern):
-                continue
-            cleaned_lines.append(line)
-
-        pages_text.append("\n".join(cleaned_lines))
+        pages_text.append((page_num, page_text.splitlines()))
 
     doc.close()
 
     if scanned_page_count > 0:
         is_scanned = True
 
-    full_text = "\n".join(pages_text)
+    full_text = "\n".join(without_page_edges(pages_text, header_pattern, footer_pattern))
     return full_text, metadata, is_scanned
 
 
@@ -353,9 +374,7 @@ def extract_images_from_pdf(pdf_path: str, assets_dir: str) -> list:
             img_path = os.path.join(assets_dir, filename)
 
             try:
-                with open(img_path, "wb") as fh:
-                    fh.write(img_bytes)
-                saved.append(os.path.join("assets", filename))
+                saved.append(os.path.join("assets", add_file(img_path, img_bytes).name))
             except OSError:
                 continue
 
@@ -366,46 +385,6 @@ def extract_images_from_pdf(pdf_path: str, assets_dir: str) -> list:
 # ---------------------------------------------------------------------------
 # Chapter extraction (mirrors plaintext_converter logic)
 # ---------------------------------------------------------------------------
-
-def extract_chapter_content(text: str, chapters: list) -> list:
-    """
-    Given detected chapter metadata (with start/end byte offsets) and the
-    original text, attach 'content' and 'word_count' to each chapter dict.
-    Returns a new list of enriched chapter dicts.
-    """
-    enriched = []
-    for ch in chapters:
-        start = ch.get("start", 0)
-        end = ch.get("end", len(text))
-        raw = text[start:end]
-
-        lines = raw.splitlines()
-        title_line = ch.get("title", "").strip()
-
-        first_nonempty_idx = None
-        for idx, line in enumerate(lines):
-            if line.strip():
-                first_nonempty_idx = idx
-                break
-
-        if first_nonempty_idx is not None:
-            first_line = lines[first_nonempty_idx].strip()
-            if first_line.startswith(title_line):
-                title_line = first_line
-            body_lines = lines[first_nonempty_idx + 1:]
-        else:
-            body_lines = lines
-
-        content = "\n".join(body_lines).strip()
-
-        enriched.append({
-            **ch,
-            "title": title_line,
-            "content": content,
-            "word_count": word_count(content),
-        })
-    return enriched
-
 
 def filter_chapters(chapters: list, min_words: int, skip_sections: list) -> tuple:
     """
@@ -519,7 +498,7 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     })
 
     # Enrich chapters with actual content
-    enriched = extract_chapter_content(text, raw_chapters)
+    enriched = with_text(text, raw_chapters, cfg.get("min_chapter_words", 1))
 
     # --- Step 3: Analyse structure ---
     emit({"event": "progress", "step": 3, "message": "Analysing structure"})
@@ -536,7 +515,7 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     # --- Filter chapters ---
     special_sections, chapters = filter_chapters(
         enriched,
-        min_words=cfg.get("min_chapter_words", 500),
+        min_words=0,
         skip_sections=cfg.get("skip_sections", []),
     )
 
@@ -588,6 +567,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "total_words": total_words,
         "output_dir": output_dir,
     }
+    if writer_result.get("copies"):
+        result["copies"] = writer_result["copies"]
     emit(result)
     return result
 

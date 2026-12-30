@@ -7,7 +7,6 @@ triggers:
   - codex yaml
   - write in codex
   - fix codex
-  - auto-fix
 argument-hint: "[file.codex.yaml]"
 ---
 
@@ -443,80 +442,20 @@ tags:
    - Content array for laid-out sections, diagrams, and data tables
    - Children for hierarchy and sub-items
 5. **Apply tags** - for discoverability and organization
-6. **Suggest children** - recommend logical sub-nodes if applicable
-7. **Run auto-fixer** after substantial work (see below)
+6. **Check** the file you made (see below)
 
 ---
 
-## Auto-Fixer (ALWAYS RUN AFTER ADDING ENTITIES)
-
-**After adding ANY new entity/node to a codex file, ALWAYS run the auto-fixer:**
+## Check the file
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py <file.codex.yaml>
 ```
 
-### When to Run Auto-Fixer
+It says what is broken and never writes a file.
 
-Run it after:
-- Creating a new codex file
-- Adding ANY new node/child (even one)
-- Converting content to codex format
-- Restructuring or moving nodes
-- Any edit that creates new entities
-
-### What It Fixes
-
-| Issue | Fix Applied |
-|-------|-------------|
-| Missing `metadata` section | Adds `metadata.formatVersion: "1.3"` |
-| Missing `documentVersion` | Adds `"1.0.0"` |
-| Legacy fields (`packetType`, `codexId`, `version`) | Removes or migrates them |
-| Missing node `id` | Generates UUID v4 |
-| Invalid UUID format | Regenerates valid UUID |
-| Duplicate IDs | Generates new unique IDs |
-| Missing `type` on nodes | Adds `type: "node"` |
-| Missing `name` on nodes | Adds `name: "Untitled"` |
-| Invalid attribute structure | Fixes `key`/`value` format |
-| Invalid relation structure | Fixes `targetId`/`type` format |
-| Empty names | Replaces with "Untitled" |
-| Long strings | Converts to YAML pipe (`|`) syntax |
-| Timecode calculation | Auto-calculates from durations |
-| Time pattern quoting | Ensures `"01:30"` not parsed as 90 |
-| Malformed YAML/JSON | Attempts syntax recovery |
-
-### Command-Line Options
-
-```bash
-# Fix a single file
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/file.codex.yaml
-
-# Fix all files in directory recursively
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/directory --recursive
-
-# Dry run (preview fixes without changing files)
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/file.codex.yaml --dry-run
-
-# Regenerate ALL IDs (useful for duplicating content)
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/file.codex.yaml --re-id
-
-# Verbose output
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/file.codex.yaml --verbose
-
-# Combine flags
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/directory -r -d -v
-```
-
-### Quick Pattern
-
-```
-1. Write/edit codex content (add any new entity)
-2. Save file
-3. Run: python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py <file>
-4. Report fixes to user
-```
-
-**This is not optional.** Every new entity needs valid UUIDs and proper formatting.
+- **A file you just made:** repair in it what the check found, and run the check again.
+- **A file that was there before:** tell the writer what was found. Change only what the writer asked for, line by line, with Edit. Never write the whole file out again, because remarks and the writer's layout would go. Never change an id, because other chapters point to it.
 
 ## Remember
 
@@ -524,7 +463,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/directory -r -d -v
 - **The format is recursive** - any node can contain any other node
 - **Invent types freely** - `type: grocery-list` is just as valid as `type: character`
 - **Mix and match** - a `project` can have children of type `task`, `note`, `reference`, `milestone`
-- **Always run auto-fixer** - it catches issues you won't notice
+- **An id is good when it is there and is unique** - never replace an id that is in use
 
 ---
 
@@ -534,7 +473,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/auto_fixer.py /path/to/directory -r -d -v
 |-----------|----------|
 | File not found | "File not found: {path}" |
 | Invalid YAML/JSON syntax | "Cannot parse {path} — check for syntax errors near line {N}." |
-| Missing `metadata.formatVersion` | "No formatVersion found. Adding `metadata.formatVersion: 1.3`." |
+| Missing `metadata.formatVersion` | "No formatVersion found in {path}." Add it only to a file you just made, or when the writer asks. |
 | Write permission denied | "Cannot write to {path} — check file permissions." |
 | Missing PyYAML dependency | "Missing PyYAML. Install with: `pip3 install pyyaml`" |
 

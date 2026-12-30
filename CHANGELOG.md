@@ -5,6 +5,91 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.1] - 2026-12-30
+
+Several commands changed more in your chapters than they said, and imports could leave text
+out. Now nothing is changed without need, and a copy is kept first. Please update before you
+use `/format`, `/format-folder`, `/format-regen-ids`, `/explode`, `/implode`, `/index`,
+`/import` or the two converters again.
+
+### If you used an older version
+
+Most commands kept no copy. Look at your Git history if you ran one of these:
+
+- **`/convert-to-markdown` or `/convert-to-codex` with `--delete-original`:** the original is
+  deleted, and chapters inside a book are not in the new file. Without that option, a file
+  with the name of the new one was written over.
+- **`/format-folder`, `/format` on a chapter you had:** ids that were not UUIDs were replaced,
+  and doubled ones too. `/format-regen-ids` replaced all. Links by id lead nowhere since then,
+  also inside one file. Remarks (`#`) are gone, and a value such as `22:45` became `1365`. To
+  see the broken links, run `/format-folder` with this version: it lists them and changes
+  nothing. The commit before that day has the old ids and remarks.
+- **`/explode`, `/implode`:** remarks, first headings and some fields can be missing, and ids
+  can be new. The `.backup` file of `/explode` is not the original. The one of `/implode` is a
+  true copy of the book, unless a later run wrote over it.
+- **`/index`:** an index you made yourself was replaced, with its patterns, styles and order.
+- **`/import`:** compare the new chapters with your original, or import again into a new folder.
+  - When two chapters had the same title, only the last one is there.
+  - From a PDF, pages 1 and 2, chapters under 500 words, the dedication, "About the Author" and
+    lines that hold only a number were left out. From a web page, all text under a heading
+    that did not start with "Chapter" and a number, when another one did, and all text before
+    the first heading. From a text, PDF or Word file, the first line before the first chapter,
+    and headings without text. From a Word file also links, footnotes and text boxes. From a
+    Scrivener project all folders beside the draft.
+  - From a Markdown folder, ids, most other fields and the first heading were left out.
+  - Chapters and pictures that were there with the same name were written over.
+- **`/update-word-count`, `/generate-tags`, `/markdown`:** remarks are gone, and values such as
+  `01234567` or `22:45` were changed. `/markdown` gave a new id to a chapter whose id was not
+  a UUID.
+
+### Fixed
+
+- `/format`, `/format-folder` and `/format-regen-ids` no longer change a chapter you have. They
+  say what is broken. An id is good when it is there and is unique.
+- `/explode` and `/implode` move chapters as whole lines. Words, ids, remarks and line ends
+  stay. The result is compared with the book before the book is changed. If something would
+  get lost or a link would break, they stop, and the book stays as it was.
+- `/index` stops when there is an index.
+- An import keeps the lines, chapters, links and notes that older versions left out, and an
+  epilogue stays at the end. Every chapter and picture gets a file of its own. When something
+  cannot be taken along, such as the comments of a Word file, the import names it.
+- From Word and Scrivener, every paragraph stays a paragraph. In older versions the paragraphs of
+  a chapter ran together when it was shown as Markdown.
+- From Scrivener, folders beside the draft come along too, such as a second book. Only Research
+  and Trash stay out. Bold, italics, list numbers, pictures, tables, comments and document notes
+  do not come along, and the import says so.
+- Two things to check after a PDF: numbers at the top or bottom of a page that count on with
+  the pages are taken for page numbers, also when they were chapter numbers. A page with much
+  text at the far right can be read as two columns, and then its lines change places.
+- Markdown chapters keep their ids and fields when you import them. Remarks in the fields stay
+  in your original only. If the fields of one file cannot be read, nothing is written, and the
+  file is named.
+- A Word file is divided where a paragraph is a main heading.
+- A Scrivener import needs the Python package `striprtf`. Without it accents and quotes came out
+  wrong. Now the import stops and says how to install it.
+- `/update-word-count`, `/generate-tags`, `/markdown` and imports keep a true copy of every
+  file they write over, in `.chapterwise/backup/` of its project. They leave a file alone when
+  its remarks or a value would get lost, or when it cannot be read, and name it. Values such as
+  `01234567`, `22:45` or `no` stay as you typed them. The words under the fields of a Markdown
+  chapter are not touched. In a `.codex.yaml` file the words stay too, but its layout can change.
+- `--dry-run` with `--follow-includes` changed the included files. Now it changes nothing.
+
+### Changed
+
+- `/explode` and `/implode` say what will happen and ask before they start. Only you can start
+  them.
+- `/implode` always puts in all included files, also those inside a part or in other included
+  files. It moves them to the folder of the copy. A file that is still used somewhere else stays.
+- `/convert-to-codex` and `/convert-to-markdown` never write over a file.
+
+### Removed
+
+- `/convert-to-codex` and `/convert-to-markdown`: `--delete-original`.
+- `/explode`: `--format`, `--dry-run`, `--no-backup`, `--no-auto-fix` and `--force`.
+- `/implode`: `--delete-sources`, `--delete-empty-folders`, `--recursive`, `--dry-run` and
+  `--no-backup`.
+- Four scripts for Scrivener that no command used. `/import` has its own.
+
 ## [3.0.0] - 2026-12-30
 
 `/insert` works in a new way, and it needs the ChapterWise app for Mac, 0.2.3 or later.

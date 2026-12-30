@@ -10,7 +10,8 @@ All scripts live in `plugins/chapterwise/scripts/`. Three interface patterns: st
 ## Validation & Integrity
 - `codex_validator.py` -- Validate and auto-fix `.codex.yaml` and `.md` files. Checks parsing, UUIDs, references, orphans. Supports `fix: true` mode.
 - `schema_validator.py` -- Library-only. JSON Schema validation against `schemas/` at repo root. Used by other scripts internally.
-- `auto_fixer.py` -- Auto-fix Codex V1.3 integrity issues (missing IDs, timestamps, structural problems). CLI and stdin JSON interfaces.
+- `auto_fixer.py` -- On the command line it only reports what is broken and never writes a file. `CodexAutoFixer` works in memory, for documents a script has just made (`analysis_report.py`).
+- `keep_copy.py` -- Every script that writes over an existing file goes through `Saver.save`: a true copy first, and a file with remarks is left as it is.
 - `lite_helper.py` -- Validate and fix Markdown frontmatter (Codex Lite). Supports `--init` to add frontmatter to bare markdown.
 
 ## Analysis Pipeline
@@ -23,15 +24,10 @@ All scripts live in `plugins/chapterwise/scripts/`. Three interface patterns: st
 - `chapter_detector.py` -- Thin wrapper delegating to `patterns/common/chapter_detector.py`. Detects chapter boundaries in extracted text.
 - `structure_analyzer.py` -- Thin wrapper delegating to `patterns/common/structure_analyzer.py`. Analyzes manuscript structure.
 
-## Scrivener Tools
-- `scrivener_import.py` -- Main orchestrator for Scrivener-to-Codex conversion. Supports markdown/yaml/json output.
-- `scrivener_parser.py` -- Parse .scrivx XML project structure files.
-- `scrivener_file_writer.py` -- Write parsed Scrivener content to disk in chosen format.
-- `rtf_converter.py` -- Convert RTF to Markdown/HTML. Methods: striprtf (default), pandoc, raw.
-
 ## Codex Operations
-- `explode_codex.py` -- Extract children from a codex file into separate files by type. Supports `--types`, `--output-pattern`, `--dry-run`.
-- `implode_codex.py` -- Merge included/referenced files back into parent codex. Supports `--delete-sources`, `--recursive`.
+- `explode_codex.py` -- Give chapters files of their own. Options: `--types`, `--output-pattern`, `--yes`.
+- `implode_codex.py` -- Put included files back into the book. Option: `--yes`.
+- `move_chapters.py` -- Shared by both. Moves whole lines, never writes YAML out again, keeps a copy in `.chapterwise/backup/`, compares before the book is replaced.
 - `convert_format.py` -- Two-way conversion between Codex YAML and Codex Lite (Markdown with frontmatter).
 - `index_generator.py` -- Generate `index.codex.yaml` by scanning directory structure.
 

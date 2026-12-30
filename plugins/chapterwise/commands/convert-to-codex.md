@@ -38,9 +38,6 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py document.md --to-codex -
 # Specify output file
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py document.md --to-codex -o output.codex.yaml
 
-# Delete original markdown after conversion
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py document.md --to-codex --delete-original
-
 # Verbose output
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py document.md --to-codex -v
 ```
@@ -116,7 +113,6 @@ body: |
 3. Ask for output format preference (YAML or JSON)
 4. Run conversion
 5. Report success and output file path
-6. Optionally run auto-fixer on the result
 
 ---
 
@@ -127,7 +123,7 @@ body: |
 | File not found | "File not found: {path}" |
 | No YAML frontmatter detected | "No frontmatter found in {path} — treating entire file as body content." |
 | Unsupported input format | "Expected a .md file but got {ext}. Convert manually or rename." |
-| Output file already exists | "Output file already exists: {output_path} — overwrite? (y/n)" |
+| Output file already exists | "{output_path} is there already. Nothing was changed." Use another name with `-o`. |
 | Missing PyYAML dependency | "Missing PyYAML. Install with: `pip3 install pyyaml`" |
 
 ## Language Rules

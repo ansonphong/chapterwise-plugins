@@ -14,11 +14,19 @@ import uuid
 
 import yaml
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+import careful_yaml
+from keep_copy import Saver, Stop, one_name, short
+
+saver = Saver("import")
+
 
 def slugify(title: str) -> str:
     """Convert a title to a filename-safe slug."""
     # Strip special characters
     slug = re.sub(r"[()&,.\[\]+]", "", title)
+    # A slash would mean a folder
+    slug = re.sub(r"[/\\\x00-\x1f]", "-", slug)
     # Spaces to hyphens
     slug = slug.replace(" ", "-")
     # Collapse multiple hyphens
@@ -26,8 +34,7 @@ def slugify(title: str) -> str:
     # Lowercase
     slug = slug.lower()
     # Strip leading/trailing hyphens
-    slug = slug.strip("-")
-    return slug
+    return short(slug.strip("-")).strip("-")
 
 
 def short_uuid() -> str:
@@ -35,8 +42,8 @@ def short_uuid() -> str:
     return uuid.uuid4().hex[:8]
 
 
-def write_markdown_file(filepath: str, item: dict) -> None:
-    """Write a single Markdown file with YAML frontmatter in Codex Lite format."""
+def markdown_text(item: dict) -> str:
+    """A single Markdown file with YAML frontmatter in Codex Lite format."""
     frontmatter = {
         "type": item.get("type", "chapter"),
         "name": item.get("title", ""),
@@ -48,21 +55,16 @@ def write_markdown_file(filepath: str, item: dict) -> None:
     if tags:
         frontmatter["tags"] = tags
 
-    frontmatter_yaml = yaml.dump(frontmatter, default_flow_style=False, allow_unicode=True).rstrip()
+    # Fields that the chapter had before the import stay, and its id most of all.
+    frontmatter.update(careful_yaml.load(item.get("fields") or "{}"))
 
     content = item.get("content", "")
-
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write("---\n")
-        f.write(frontmatter_yaml)
-        f.write("\n---\n\n")
-        f.write(content)
-        if content and not content.endswith("\n"):
-            f.write("\n")
+    end = "\n" if content and not content.endswith("\n") else ""
+    return careful_yaml.join_markdown(frontmatter, f"\n\n{content}{end}")
 
 
-def write_index_file(index_path: str, metadata: dict, children: list) -> None:
-    """Write the index.codex.yaml file."""
+def index_text(metadata: dict, children: list) -> str:
+    """The index.codex.yaml file."""
     index_data = {
         "type": "project",
         "name": metadata.get("title", ""),
@@ -74,8 +76,7 @@ def write_index_file(index_path: str, metadata: dict, children: list) -> None:
 
     index_data["children"] = children
 
-    with open(index_path, "w", encoding="utf-8") as f:
-        yaml.dump(index_data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+    return yaml.dump(index_data, default_flow_style=False, allow_unicode=True, sort_keys=False)
 
 
 def main():
@@ -90,31 +91,38 @@ def main():
 
     # All items to write (special sections first, then chapters)
     all_items = list(special_sections) + list(chapters)
+    if all("start" in item for item in all_items):
+        all_items.sort(key=lambda item: item["start"])
 
     os.makedirs(output_dir, exist_ok=True)
 
     files_created = 0
     total_words = 0
     children = []
+    writes = []
+    taken = set()
 
     for item in all_items:
         title = item.get("title", "untitled")
-        slug = slugify(title)
-        filename = f"{slug}.md"
+        slug = slugify(title) or "untitled"
 
         # Determine directory for this file
         if structure == "folders_per_part" and "part" in item:
             part_value = item["part"]
             part_slug = slugify(str(part_value))
             part_dir = os.path.join(output_dir, f"part-{part_slug}")
-            os.makedirs(part_dir, exist_ok=True)
-            filepath = os.path.join(part_dir, filename)
-            relative_file = f"part-{part_slug}/{filename}"
+            folder = f"part-{part_slug}/"
         else:
-            filepath = os.path.join(output_dir, filename)
-            relative_file = filename
+            folder = ""
 
-        write_markdown_file(filepath, item)
+        # Two chapters can have the same title. Each gets a file of its own.
+        relative_file = f"{folder}{slug}.md"
+        count = 1
+        while one_name(relative_file) in taken:
+            count += 1
+            relative_file = f"{folder}{slug}-{count}.md"
+        taken.add(one_name(relative_file))
+        writes.append((os.path.join(output_dir, relative_file), item))
         files_created += 1
         total_words += item.get("word_count", 0)
 
@@ -125,9 +133,22 @@ def main():
         }
         children.append(child_entry)
 
-    # Write index
     index_path = os.path.join(output_dir, "index.codex.yaml")
-    write_index_file(index_path, metadata, children)
+    texts = [(index_path, index_text(metadata, children))]
+    texts += [(filepath, markdown_text(item)) for filepath, item in writes]
+    try:
+        # If one file of the writer has to stay, nothing is written.
+        for filepath, text in texts:
+            saver.check(filepath, text)
+        for filepath, _ in texts:
+            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+        for filepath, text in texts:
+            saver.save(filepath, text)
+    except (Stop, OSError) as reason:
+        sys.stderr.write(f"{reason}\n")
+        for folder in saver.copies():
+            sys.stderr.write(f"Copies of the files as they were: {folder}\n")
+        sys.exit(1)
     files_created += 1
 
     result = {
@@ -135,6 +156,8 @@ def main():
         "index_path": "index.codex.yaml",
         "total_words": total_words,
     }
+    if saver.copies():
+        result["copies"] = saver.copies()
 
     print(json.dumps(result))
 

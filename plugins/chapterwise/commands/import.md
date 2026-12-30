@@ -190,7 +190,7 @@ Options:
 
 The agent figures these out automatically:
 - File naming conventions (always clean, slugified)
-- ID generation (always UUID)
+- Ids (new ones, and the ones that Markdown chapters have already stay)
 - Word counts (always calculated)
 - Tags (always generated from content)
 - Summaries (always extracted from first paragraph)
@@ -242,7 +242,7 @@ Execute the conversion. This is where the source becomes a ChapterWise project.
 Verify that required Python packages are installed for this format:
 - PDF: PyMuPDF (`pymupdf`)
 - DOCX: python-docx (`python-docx`)
-- Scrivener: lxml (`lxml`)
+- Scrivener: striprtf (`striprtf`)
 - Ulysses: No extra dependencies
 - Plain text / Markdown: No extra dependencies
 
@@ -260,15 +260,19 @@ Use AskUserQuestion to offer installation:
 
 ### 6b. Prepare output directory
 
-Create the output directory structure based on the plan. If re-importing, create a backup of existing files in `.backups/` first.
+Create the output directory structure based on the plan. When a file is there already, the converter keeps a copy of it in `.chapterwise/backup/` and names the folder in `copies`. Tell the writer. If one file has remarks (`#`) that would get lost, it writes nothing and names the file.
 
 ### 6c. Run the converter
 
 **For known formats with existing patterns:**
 
 ```bash
-echo '{"source": "SOURCE_PATH", "output": "OUTPUT_DIR", "config": "RECIPE_DIR/preferences.yaml", "structure": "RECIPE_DIR/structure_map.yaml"}' | python3 ${CLAUDE_PLUGIN_ROOT}/patterns/{format}_converter.py
+echo '{"source": "SOURCE_PATH", "output_dir": "OUTPUT_DIR", "config": {}}' | python3 ${CLAUDE_PLUGIN_ROOT}/patterns/{format}_converter.py
 ```
+
+`config` is an object with the options that are listed at the top of the converter script, such as `{"structure": "flat"}`. Leave it empty for the defaults.
+
+A line with `"event": "warning"` says what the converter could not take along (`Not imported: ...`). Tell the writer every one of them, and never say that all is imported when there is one.
 
 **For formats that need a custom converter:**
 
@@ -316,12 +320,11 @@ echo '{"path": "OUTPUT_DIR", "fix": true}' | python3 ${CLAUDE_PLUGIN_ROOT}/scrip
 
 The validator checks:
 - Frontmatter fields (required fields present, correct types)
-- UUIDs (valid format, no duplicates)
-- Word counts (accurate, not zero)
-- Index consistency (all files referenced, no orphans or phantoms)
-- File naming conventions
+- Ids (there, and no two the same)
+- Word counts (there, and not 0)
+- The index (every file it names is there)
 
-With `fix: true`, the validator auto-corrects: missing fields, empty word counts, invalid UUIDs, and adds orphan files to the index.
+With `fix: true`, the validator adds missing fields and word counts, and gives a new id to the second of two equal ones. A copy of each file it changes goes to `.chapterwise/backup/` first.
 
 **Action 2:** Validate the saved configuration integrity.
 
@@ -337,7 +340,7 @@ This checks that the configuration folder is complete and internally consistent 
 
 > "Cleaned up {N} formatting issues."
 
-Brief summary of what was auto-corrected (e.g., "Added missing word counts to 3 files, fixed 1 duplicate UUID").
+Brief summary of what was auto-corrected (e.g., "Added missing word counts to 3 files, gave 1 doubled id a new one").
 
 **If unfixable issues remain:**
 
@@ -530,7 +533,7 @@ echo '{"recipe_path": "RECIPE_DIR"}' | python3 ${CLAUDE_PLUGIN_ROOT}/scripts/rec
 **Pattern converter calls:**
 
 ```bash
-echo '{"source": "SOURCE_PATH", "output": "OUTPUT_DIR", "config": "CONFIG_PATH", "structure": "STRUCTURE_PATH"}' | python3 ${CLAUDE_PLUGIN_ROOT}/patterns/{format}_converter.py
+echo '{"source": "SOURCE_PATH", "output_dir": "OUTPUT_DIR", "config": {}}' | python3 ${CLAUDE_PLUGIN_ROOT}/patterns/{format}_converter.py
 ```
 
 **User interaction — always use AskUserQuestion tool**, never inline prompts or bare text questions. Every question that requires a user decision must go through AskUserQuestion with clear labeled options.

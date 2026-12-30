@@ -17,15 +17,15 @@ from typing import Any
 # ---------------------------------------------------------------------------
 
 HEADING_PATTERNS: list[tuple[str, str, float]] = [
-    # (regex, type-label, confidence)
-    (r"^Chapter\s+\d+[.:)—\-]?\s*.*$",          "chapter",  0.98),
-    (r"^CHAPTER\s+\d+[.:)—\-]?\s*.*$",           "chapter",  0.98),
-    (r"^Chapter\s+[IVXLCDM]+[.:)—\-]?\s*.*$",    "chapter",  0.97),
-    (r"^CHAPTER\s+[IVXLCDM]+[.:)—\-]?\s*.*$",    "chapter",  0.97),
-    (r"^[IVXLCDM]{1,6}[.:)—\-]\s+.*$",           "chapter",  0.90),
-    (r"^\d+\.\s+[A-Z].*$",                        "chapter",  0.85),
-    (r"^Part\s+(?:\d+|[IVXLCDM]+)[.:)—\-]?\s*.*$", "section", 0.92),
-    (r"^PART\s+(?:\d+|[IVXLCDM]+)[.:)—\-]?\s*.*$", "section", 0.92),
+    # (regex, type-label, confidence). A heading is one line, so no \s here.
+    (r"^Chapter[ \t]+\d+[.:)—\-]?[ \t]*.*$",          "chapter",  0.98),
+    (r"^CHAPTER[ \t]+\d+[.:)—\-]?[ \t]*.*$",           "chapter",  0.98),
+    (r"^Chapter[ \t]+[IVXLCDM]+[.:)—\-]?[ \t]*.*$",    "chapter",  0.97),
+    (r"^CHAPTER[ \t]+[IVXLCDM]+[.:)—\-]?[ \t]*.*$",    "chapter",  0.97),
+    (r"^[IVXLCDM]{1,6}[.:)—\-][ \t]+.*$",           "chapter",  0.90),
+    (r"^\d+\.[ \t]+[A-Z].*$",                        "chapter",  0.85),
+    (r"^Part[ \t]+(?:\d+|[IVXLCDM]+)[.:)—\-]?[ \t]*.*$", "section", 0.92),
+    (r"^PART[ \t]+(?:\d+|[IVXLCDM]+)[.:)—\-]?[ \t]*.*$", "section", 0.92),
 ]
 
 SPECIAL_SECTION_PATTERNS: list[tuple[str, str, float]] = [
@@ -167,9 +167,9 @@ def _detect_separator_patterns(text: str) -> list[dict[str, Any]] | None:
     return chapters if len(chapters) > 1 else None
 
 
-def _detect_blank_line_clusters(text: str) -> list[dict[str, Any]] | None:
-    """Split on 3+ consecutive blank lines."""
-    matches = list(BLANK_LINE_CLUSTER_RE.finditer(text))
+def _detect_blank_line_clusters(text: str, cluster: str | None = None) -> list[dict[str, Any]] | None:
+    """Split where many empty lines stand together. A converter can say how many."""
+    matches = list(re.finditer(cluster, text) if cluster else BLANK_LINE_CLUSTER_RE.finditer(text))
     if not matches:
         return None
 
@@ -231,7 +231,7 @@ def detect_chapters(text: str, hints: dict[str, Any] | None = None) -> dict[str,
 
     # 4. Blank-line clusters
     if chapters is None:
-        chapters = _detect_blank_line_clusters(text)
+        chapters = _detect_blank_line_clusters(text, hints.get("empty_lines"))
         if chapters:
             method = "blank_line_cluster"
 

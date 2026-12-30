@@ -10,7 +10,7 @@ Input (stdin):
 Optional fields:
     "config": {
         "recursive": true,
-        "file_types": [".md", ".txt", ".html"],
+        "file_types": [".md", ".markdown", ".txt", ".html"],
         "preserve_frontmatter": true,
         "structure": "mirror",
         "type_assignment": "auto",
@@ -36,7 +36,7 @@ import sys
 
 CONFIG = {
     "recursive": True,
-    "file_types": [".md", ".txt", ".html"],
+    "file_types": [".md", ".markdown", ".txt", ".html"],
     "preserve_frontmatter": True,
     "structure": "mirror",
     "type_assignment": "auto",
@@ -48,6 +48,10 @@ CONFIG = {
 # ---------------------------------------------------------------------------
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(script_dir, "common"))
+from chapter_text import by_number, left_out, read_text  # noqa: E402
+sys.path.insert(0, os.path.join(script_dir, "..", "scripts"))
+import careful_yaml  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -114,52 +118,15 @@ def run_common(script_name: str, input_data: dict) -> dict:
 # Frontmatter parsing
 # ---------------------------------------------------------------------------
 
-FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
-
-
 def parse_frontmatter(text: str) -> tuple:
     """
     Extract YAML frontmatter from the top of a text file.
 
-    Returns (frontmatter_dict, body_text).
-    If no frontmatter is found, returns ({}, text).
+    Returns (frontmatter_dict, body_text), or ({}, text) without frontmatter.
+    Stops when it cannot be read.
     """
-    match = FRONTMATTER_RE.match(text)
-    if not match:
-        return {}, text
-
-    fm_block = match.group(1)
-    body = text[match.end():]
-    fm = {}
-    # Simple key: value parser (avoids yaml dependency for robustness)
-    current_key = None
-    current_list = None
-    for line in fm_block.splitlines():
-        # List item
-        list_match = re.match(r"^  - (.+)$", line)
-        if list_match and current_key is not None:
-            if current_list is None:
-                current_list = []
-                fm[current_key] = current_list
-            current_list.append(list_match.group(1).strip())
-            continue
-        # Key: value
-        kv_match = re.match(r"^(\w[\w_-]*):\s*(.*)$", line)
-        if kv_match:
-            current_list = None
-            current_key = kv_match.group(1)
-            raw_val = kv_match.group(2).strip()
-            if raw_val == "" or raw_val is None:
-                # May be followed by list items
-                fm[current_key] = None
-            else:
-                # Strip surrounding quotes if present
-                if (raw_val.startswith('"') and raw_val.endswith('"')) or \
-                   (raw_val.startswith("'") and raw_val.endswith("'")):
-                    raw_val = raw_val[1:-1]
-                fm[current_key] = raw_val
-
-    return fm, body
+    fields, body = careful_yaml.split_markdown(text)
+    return (fields, body.lstrip("\r\n")) if fields else ({}, body)
 
 
 # ---------------------------------------------------------------------------
@@ -267,25 +234,12 @@ def scan_directory(root: str, file_types: list, recursive: bool, ignore_patterns
                 ext = os.path.splitext(entry)[1].lower()
                 if ext in file_types_set:
                     found.append(full_path)
-    return found
+    return sorted(found, key=lambda path: by_number(os.path.relpath(path, root)))
 
 
 # ---------------------------------------------------------------------------
 # File reading
 # ---------------------------------------------------------------------------
-
-def read_file(path: str) -> str:
-    """Read a file with encoding detection fallback."""
-    encodings = ["utf-8-sig", "utf-8", "latin-1", "cp1252"]
-    for enc in encodings:
-        try:
-            with open(path, "r", encoding=enc) as fh:
-                return fh.read()
-        except (UnicodeDecodeError, LookupError):
-            continue
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return fh.read()
-
 
 def strip_html_tags(html: str) -> str:
     """Strip HTML tags to produce plain text (minimal, no BeautifulSoup dependency)."""
@@ -332,7 +286,7 @@ def folder_to_part(folder: str) -> str | None:
 
 def file_to_chapter(file_path: str, root: str, cfg: dict) -> dict:
     """Read a file and produce a codex_writer-compatible chapter dict."""
-    raw = read_file(file_path)
+    raw = read_text(file_path)
     ext = os.path.splitext(file_path)[1].lower()
 
     # For HTML files, strip tags to get plain text
@@ -342,9 +296,9 @@ def file_to_chapter(file_path: str, root: str, cfg: dict) -> dict:
     # Parse frontmatter
     fm, body = parse_frontmatter(raw) if cfg.get("preserve_frontmatter", True) else ({}, raw)
 
-    # Derive title: frontmatter > first H1 heading > filename stem
+    # Derive title: frontmatter (name, then title) > first H1 heading > filename stem
     title = (
-        fm.get("title") or fm.get("name") or fm.get("Name") or ""
+        fm.get("name") or fm.get("title") or fm.get("Name") or ""
     )
     if not title:
         h1_match = re.search(r"^#\s+(.+)$", body, re.MULTILINE)
@@ -353,10 +307,12 @@ def file_to_chapter(file_path: str, root: str, cfg: dict) -> dict:
     if not title:
         title = os.path.splitext(os.path.basename(file_path))[0]
 
+    title = str(title)
+
     # Strip leading H1 from body if it duplicates the title
-    body_stripped = re.sub(r"^#\s+.+\n?", "", body, count=1).lstrip("\n")
-    if body_stripped.strip():
-        body = body_stripped
+    heading = re.match(r"\s*#[ \t]+(.+?)[ \t]*(?:\n|$)", body)
+    if heading and heading.group(1) == title and body[heading.end():].strip():
+        body = body[heading.end():].lstrip("\n")
 
     # Assign type
     type_mode = cfg.get("type_assignment", "auto")
@@ -375,6 +331,8 @@ def file_to_chapter(file_path: str, root: str, cfg: dict) -> dict:
         "word_count": word_count(body),
         "type": doc_type,
         "tags": tags,
+        # All fields stay as they were typed, the id most of all.
+        "fields": careful_yaml.dump({key: value for key, value in fm.items() if key != "word_count"}),
     }
 
     # Mirror structure: preserve relative folder as "part" for folder grouping
@@ -421,7 +379,7 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     emit({"event": "progress", "step": 1, "message": "Scanning source directory"})
     file_paths = scan_directory(
         root=source,
-        file_types=cfg.get("file_types", [".md", ".txt", ".html"]),
+        file_types=cfg.get("file_types", [".md", ".markdown", ".txt", ".html"]),
         recursive=cfg.get("recursive", True),
         ignore_patterns=cfg.get("ignore_patterns", []),
     )
@@ -437,12 +395,26 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     special_sections = []
     special_types = {"prologue", "epilogue"}
 
+    unreadable = []
     for fp in file_paths:
-        chapter = file_to_chapter(fp, source, cfg)
+        try:
+            chapter = file_to_chapter(fp, source, cfg)
+        except careful_yaml.Stop as reason:
+            unreadable.append(f"{os.path.relpath(fp, source)}: {reason}")
+            continue
+        chapter["start"] = len(chapters) + len(special_sections)
         if chapter["type"] in special_types:
             special_sections.append(chapter)
         else:
             chapters.append(chapter)
+
+    # Pictures stay where they are, but a text in another format must not go unnoticed.
+    others = scan_directory(source, [".docx", ".doc", ".rtf", ".odt", ".pdf", ".pages", ".htm", ".yaml", ".yml"],
+                            cfg.get("recursive", True), cfg.get("ignore_patterns", []))
+    if others:
+        emit(left_out([os.path.relpath(path, source) for path in others]))
+    if unreadable:
+        raise ValueError("Nothing was written. " + " ".join(unreadable))
 
     emit({
         "event": "progress",
@@ -491,6 +463,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "total_words": total_words,
         "output_dir": output_dir,
     }
+    if writer_result.get("copies"):
+        result["copies"] = writer_result["copies"]
     emit(result)
     return result
 

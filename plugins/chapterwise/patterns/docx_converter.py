@@ -12,9 +12,8 @@ Optional fields:
         "heading_styles": ["Heading 1", "Heading 2"],
         "chapter_level": 1,
         "preserve_comments": false,
-        "preserve_tracked_changes": false,
         "extract_images": true,
-        "chapter_pattern": "^Chapter\\s+\\d+",
+        "chapter_pattern": "^# .+",
         "special_sections": ["Prologue", "Epilogue"],
         "skip_sections": [],
         "output_format": "markdown",
@@ -43,9 +42,9 @@ CONFIG = {
     "heading_styles": ["Heading 1", "Heading 2"],
     "chapter_level": 1,
     "preserve_comments": False,
-    "preserve_tracked_changes": False,
-    "extract_images": True,
-    "chapter_pattern": r"^Chapter\s+\d+",
+        "extract_images": True,
+    # A paragraph in the style Heading 1 begins a chapter.
+    "chapter_pattern": r"^# .+",
     "special_sections": ["Prologue", "Epilogue"],
     "skip_sections": [],
     "output_format": "markdown",
@@ -57,6 +56,10 @@ CONFIG = {
 # ---------------------------------------------------------------------------
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(script_dir, "common"))
+from chapter_text import left_out, missing, with_text  # noqa: E402
+sys.path.insert(0, os.path.join(script_dir, "..", "scripts"))
+from keep_copy import add_file  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +119,7 @@ def run_common(script_name: str, input_data: dict) -> dict:
 
 try:
     from docx import Document
+    from lxml import etree
     from docx.oxml.ns import qn
     from docx.shared import Pt
     _DOCX_AVAILABLE = True
@@ -221,7 +225,7 @@ def _table_to_markdown(table) -> str:
 
     md_rows = []
     for i, row in enumerate(rows):
-        cells = [cell.text.replace("\n", " ").replace("|", "\\|") for cell in row.cells]
+        cells = [" ".join(_pieces(cell._tc)).replace("|", "\\|") for cell in row.cells]
         md_rows.append("| " + " | ".join(cells) + " |")
         if i == 0:
             # Header separator
@@ -234,63 +238,34 @@ def _table_to_markdown(table) -> str:
 # Footnote / endnote extraction
 # ---------------------------------------------------------------------------
 
-def _extract_footnotes(doc) -> dict[str, str]:
+def _extract_notes(doc, kind: str, mark: str) -> dict[str, str]:
     """
-    Extract footnotes from the document's XML part.
+    The footnotes or endnotes of the document, by their id.
 
-    Returns a dict mapping footnote id (str) → footnote text.
+    Both kinds count from 1, so the ids of endnotes get a mark in front.
     """
-    footnotes: dict[str, str] = {}
-    try:
-        footnotes_part = doc.part.footnotes_part
-        if footnotes_part is None:
-            return footnotes
-        for fn in footnotes_part._element.findall(qn("w:footnote")):
-            fn_id = fn.get(qn("w:id"), "")
-            # Skip the separator and continuation footnotes (id -1, 0)
-            try:
-                if int(fn_id) < 1:
-                    continue
-            except (ValueError, TypeError):
-                continue
-            texts = []
-            for para in fn.findall(".//" + qn("w:p")):
-                for run in para.findall(".//" + qn("w:r")):
-                    for t in run.findall(qn("w:t")):
-                        texts.append(t.text or "")
-            footnotes[fn_id] = "".join(texts).strip()
-    except Exception:
-        pass
-    return footnotes
+    notes: dict[str, str] = {}
+    for rel in doc.part.rels.values():
+        if rel.reltype.endswith(f"/{kind}s"):
+            for note in etree.fromstring(rel.target_part.blob).findall(qn(f"w:{kind}")):
+                if note.get(qn("w:type")) in (None, "normal"):
+                    notes[mark + note.get(qn("w:id"), "")] = " ".join(_pieces(note)).strip()
+    return notes
 
 
-def _extract_endnotes(doc) -> dict[str, str]:
-    """
-    Extract endnotes from the document's XML part.
-
-    Returns a dict mapping endnote id (str) → endnote text.
-    """
-    endnotes: dict[str, str] = {}
-    try:
-        endnotes_part = doc.part.endnotes_part
-        if endnotes_part is None:
-            return endnotes
-        for en in endnotes_part._element.findall(qn("w:endnote")):
-            en_id = en.get(qn("w:id"), "")
-            try:
-                if int(en_id) < 1:
-                    continue
-            except (ValueError, TypeError):
-                continue
-            texts = []
-            for para in en.findall(".//" + qn("w:p")):
-                for run in para.findall(".//" + qn("w:r")):
-                    for t in run.findall(qn("w:t")):
-                        texts.append(t.text or "")
-            endnotes[en_id] = "".join(texts).strip()
-    except Exception:
-        pass
-    return endnotes
+def _pieces(element) -> list[str]:
+    """The text of each paragraph in an element, also in tables and text boxes."""
+    pieces = [""]
+    for item in element.iter():
+        if any(up.tag.endswith("}Fallback") for up in item.iterancestors()):
+            continue  # The same text box once more, for old versions of Word.
+        if item.tag == qn("w:p"):
+            pieces.append("")
+        elif item.tag == qn("w:t"):
+            pieces[-1] += item.text or ""
+        elif item.tag in (qn("w:tab"), qn("w:br")):
+            pieces[-1] += " "
+    return [piece for piece in pieces if piece.strip()]
 
 
 # ---------------------------------------------------------------------------
@@ -347,9 +322,7 @@ def _extract_images(doc, assets_dir: str) -> list[str]:
                     ext = os.path.splitext(image_part.partname)[-1] or ".png"
                     filename = f"image_{len(saved_paths) + 1}{ext}"
                     filepath = os.path.join(assets_dir, filename)
-                    with open(filepath, "wb") as fh:
-                        fh.write(image_part.blob)
-                    saved_paths.append(os.path.join("assets", filename))
+                    saved_paths.append(os.path.join("assets", add_file(filepath, image_part.blob).name))
                 except Exception:
                     continue
     except Exception:
@@ -385,45 +358,22 @@ def _get_doc_properties(doc) -> dict:
 # Tracked changes — use the accepted version
 # ---------------------------------------------------------------------------
 
-def _resolve_tracked_changes(doc) -> None:
+def _unwrap(doc) -> None:
     """
-    Remove revision markup so only the accepted text remains visible.
-
-    python-docx does not expose tracked changes as a first-class API, so we
-    operate directly on the underlying XML:
-
-    - w:ins  (insertions)  — keep the content inside
-    - w:del  (deletions)   — discard the content inside
-    - w:rPrChange          — keep the current run properties
+    Take away what stands around text, so that links, fields, forms, inserted and
+    moved words are plain runs. Deleted words go, as in the accepted version.
     """
-    try:
-        from lxml import etree
-        body = doc.element.body
-
-        # Remove deleted runs/paragraphs
-        for node in body.findall(".//" + qn("w:del")):
+    body = doc.element.body
+    for name in ("del", "moveFrom", "sdtPr", "sdtEndPr", "rPrChange", "pPrChange"):
+        for node in list(body.iter(qn(f"w:{name}"))):
+            # The mark of a deleted paragraph end sits in the properties. It holds no words.
+            node.getparent().remove(node)
+    for name in ("sdt", "sdtContent", "customXml", "hyperlink", "smartTag", "fldSimple", "ins", "moveTo"):
+        for node in list(body.iter(qn(f"w:{name}"))):
             parent = node.getparent()
-            if parent is not None:
-                parent.remove(node)
-
-        # Unwrap insertions (keep their children)
-        for node in body.findall(".//" + qn("w:ins")):
-            parent = node.getparent()
-            if parent is not None:
-                idx = list(parent).index(node)
-                for child in list(node):
-                    parent.insert(idx, child)
-                    idx += 1
-                parent.remove(node)
-
-        # Strip run-property change markers
-        for node in body.findall(".//" + qn("w:rPrChange")):
-            parent = node.getparent()
-            if parent is not None:
-                parent.remove(node)
-    except Exception:
-        # If anything fails, silently continue — the raw text is still accessible
-        pass
+            for child in list(node):
+                node.addprevious(child)
+            parent.remove(node)
 
 
 # ---------------------------------------------------------------------------
@@ -448,20 +398,18 @@ def _docx_to_sections(source: str, cfg: dict) -> tuple[str, list[dict], dict]:
 
     doc = Document(source)
 
-    # Resolve tracked changes before processing
-    if not cfg.get("preserve_tracked_changes", False):
-        _resolve_tracked_changes(doc)
+    _unwrap(doc)
 
     # Gather footnotes, endnotes, and comments
-    footnotes = _extract_footnotes(doc)
-    endnotes = _extract_endnotes(doc)
+    footnotes = _extract_notes(doc, "footnote", "")
+    endnotes = _extract_notes(doc, "endnote", "e")
     comments_map = _extract_comments(doc) if cfg.get("preserve_comments", False) else {}
 
     # Collect footnote/endnote text for appending at end of section
     footnote_defs: list[dict] = []
-    for fn_id, fn_text in sorted(footnotes.items(), key=lambda x: int(x[0])):
+    for fn_id, fn_text in sorted(footnotes.items(), key=lambda x: int(x[0].lstrip("e"))):
         footnote_defs.append({"id": fn_id, "text": fn_text, "kind": "footnote"})
-    for en_id, en_text in sorted(endnotes.items(), key=lambda x: int(x[0])):
+    for en_id, en_text in sorted(endnotes.items(), key=lambda x: int(x[0].lstrip("e"))):
         footnote_defs.append({"id": en_id, "text": en_text, "kind": "endnote"})
 
     # Build footnote id → sequential label mapping
@@ -505,22 +453,27 @@ def _docx_to_sections(source: str, cfg: dict) -> tuple[str, list[dict], dict]:
                         texts.append(t.text or "")
                 md_lines.append("".join(texts))
 
+            for box in child.iter(qn("w:txbxContent")):
+                if not any(up.tag.endswith("}Fallback") for up in box.iterancestors()):
+                    md_lines += _pieces(box)
+
         elif tag == "tbl":
             # Find corresponding Table object
             tbl = _find_table_for_element(doc, child)
             if tbl is not None:
-                md_lines.append("")
                 md_lines.append(_table_to_markdown(tbl))
-                md_lines.append("")
 
-    # Append footnote/endnote definitions using markdown footnote syntax
-    if footnote_defs:
-        md_lines.append("")
-        for defn in footnote_defs:
-            label = fn_ref_map.get(defn["id"], defn["id"])
-            md_lines.append(f"[^{label}]: {defn['text']}")
+    for defn in footnote_defs:
+        defn["label"] = fn_ref_map.get(defn["id"], defn["id"])
+    cfg["_pieces"] = _pieces(body) + [defn["text"] for defn in footnote_defs]
 
-    markdown_text = "\n".join(md_lines)
+    # Markdown needs an empty line between paragraphs. An empty paragraph of the
+    # writer stays as one more empty line. The lines of a list stay together.
+    markdown_text = ""
+    for before, line in zip(["", *md_lines], md_lines):
+        together = not line or (before.startswith("- ") and line.startswith("- "))
+        markdown_text += ("\n" if together else "\n\n") + line
+    markdown_text = re.sub(r"\n{5,}", "\n" * 4, markdown_text).strip("\n")
     return markdown_text, footnote_defs, doc_props
 
 
@@ -577,7 +530,7 @@ def _para_to_md_with_refs(
 
         # Detect endnote references
         for en_ref in run._r.findall(".//" + qn("w:endnoteReference")):
-            en_id = en_ref.get(qn("w:id"), "")
+            en_id = "e" + en_ref.get(qn("w:id"), "")
             if en_id and en_id not in fn_ref_map:
                 fn_counter += 1
                 fn_ref_map[en_id] = fn_counter
@@ -609,48 +562,6 @@ def _para_to_md_with_refs(
 # ---------------------------------------------------------------------------
 # Chapter extraction from markdown text
 # ---------------------------------------------------------------------------
-
-def _extract_chapter_content(text: str, chapters: list) -> list:
-    """
-    Given detected chapter metadata (with start/end character offsets) and the
-    full markdown text, attach 'content' and 'word_count' to each chapter dict.
-    """
-    enriched = []
-    for ch in chapters:
-        start = ch.get("start", 0)
-        end = ch.get("end", len(text))
-        raw = text[start:end]
-
-        lines = raw.splitlines()
-        title_line = ch.get("title", "").strip()
-
-        # Strip the heading line from the body
-        first_nonempty_idx = None
-        for idx, line in enumerate(lines):
-            if line.strip():
-                first_nonempty_idx = idx
-                break
-
-        if first_nonempty_idx is not None:
-            first_line = lines[first_nonempty_idx].strip()
-            # Remove markdown heading markers for comparison
-            first_line_text = re.sub(r"^#+\s*", "", first_line)
-            if first_line_text.startswith(title_line) or first_line.startswith(title_line):
-                title_line = first_line_text if first_line_text else title_line
-            body_lines = lines[first_nonempty_idx + 1:]
-        else:
-            body_lines = lines
-
-        content = "\n".join(body_lines).strip()
-
-        enriched.append({
-            **ch,
-            "title": title_line,
-            "content": content,
-            "word_count": word_count(content),
-        })
-    return enriched
-
 
 def _filter_chapters(chapters: list, skip_sections: list) -> tuple[list, list]:
     """
@@ -737,7 +648,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     # --- Step 2: Detect chapter boundaries ---
     emit({"event": "progress", "step": 2, "message": "Detecting chapters"})
 
-    hints: dict = {}
+    # One empty paragraph is a break inside a chapter. Two or more can divide.
+    hints: dict = {"empty_lines": r"\n{4,}"}
     if cfg.get("chapter_pattern"):
         hints["pattern"] = cfg["chapter_pattern"]
 
@@ -754,7 +666,21 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     })
 
     # Enrich with actual content
-    enriched = _extract_chapter_content(markdown_text, raw_chapters)
+    enriched = with_text(markdown_text, raw_chapters)
+    # A note stands at the end of the chapter that points to it.
+    waiting = {str(defn["label"]): defn["text"] for defn in footnote_defs}
+    for chapter in enriched:
+        last = chapter is enriched[-1]
+        labels = re.findall(r"\[\^(\w+)\]", chapter["content"] + chapter["title"]) + (list(waiting) if last else [])
+        notes = [f"[^{label}]: {waiting.pop(label)}" for label in labels if label in waiting]
+        if notes:
+            chapter["content"] += "\n\n" + "\n".join(notes)
+            chapter["word_count"] = word_count(chapter["content"])
+    lost = missing(cfg["_pieces"], enriched)
+    if _extract_comments(Document(source)) and not cfg.get("preserve_comments", False):
+        lost.append("the comments (preserve_comments takes them along)")
+    if lost:
+        emit(left_out(lost))
     special_sections, chapters = _filter_chapters(
         enriched, skip_sections=cfg.get("skip_sections", [])
     )
@@ -792,6 +718,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "total_words": total_words,
         "output_dir": output_dir,
     }
+    if writer_result.get("copies"):
+        result["copies"] = writer_result["copies"]
     emit(result)
     return result
 

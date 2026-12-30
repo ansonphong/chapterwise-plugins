@@ -63,6 +63,10 @@ CONFIG = {
 # ---------------------------------------------------------------------------
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(script_dir, "common"))
+sys.path.insert(0, os.path.join(script_dir, "..", "scripts"))
+import careful_yaml  # noqa: E402
+from chapter_text import left_out  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -122,35 +126,24 @@ def run_common(script_name: str, input_data: dict) -> dict:
 
 def rtf_to_text(rtf_bytes: bytes) -> str:
     """
-    Convert RTF bytes to plain text using striprtf.
-
-    Falls back to a naive regex strip if striprtf is not installed.
-    Returns an empty string on any failure.
+    Convert RTF bytes to plain text using striprtf. Without it accents and quotes
+    would come out wrong, so the import stops and says what is missing.
     """
     try:
         from striprtf.striprtf import rtf_to_text as _rtf_to_text
-        # striprtf expects a string, not bytes
-        try:
-            rtf_str = rtf_bytes.decode("utf-8", errors="replace")
-        except Exception:
-            rtf_str = rtf_bytes.decode("latin-1", errors="replace")
-        return _rtf_to_text(rtf_str)
-    except ImportError:
-        pass
-
-    # Fallback: naive RTF tag stripping (best-effort)
-    try:
-        rtf_str = rtf_bytes.decode("utf-8", errors="replace")
-    except Exception:
-        rtf_str = rtf_bytes.decode("latin-1", errors="replace")
-
-    # Remove RTF header and control words
-    text = re.sub(r"\\[a-z]+[-\d]*\s?", " ", rtf_str)
-    # Remove braces and remaining backslashes
-    text = re.sub(r"[{}\\]", "", text)
-    # Collapse whitespace
-    text = re.sub(r"\s{2,}", "\n", text)
-    return text.strip()
+    except ImportError as exc:
+        raise ImportError("striprtf is needed to read this project. Install it with: "
+                          "pip install striprtf. Nothing was written.") from exc
+    text = _rtf_to_text(rtf_bytes.decode("utf-8", errors="replace"))
+    # Scrivener's own signs around styled words, comments and footnotes.
+    text = re.sub(r"<!?\$Scr[A-Za-z_]+(?:::\d+)?>", "", text)
+    text = re.sub(r"\{\\Scrv_(?:annot\b.*?\\text|fn)=", "[", text, flags=re.S)
+    text = re.sub(r"\\end_Scrv_(?:annot|fn)\}", "]", text)
+    # A line end is the end of a paragraph, and Markdown needs an empty line there.
+    # Where the writer already left empty lines, only the missing ones are added.
+    if len(re.findall(r"(?<!\n)\n(?!\n)", text)) >= len(re.findall(r"\n{2,}", text)):
+        return text.replace("\n", "\n\n")
+    return re.sub(r"(?<!\n)\n(?!\n)", "\n\n", text)
 
 
 def read_document_content(data_dir: str, uuid_str: str) -> str:
@@ -329,7 +322,30 @@ def walk_binder(
     if cfg.get("preserve_synopsis_as_summary") and "synopsis" in metadata:
         doc["summary"] = metadata["synopsis"]
 
+    folder = os.path.join(data_dir, uuid_str)
+    lost = [words for words, there in (
+        ("its notes", os.path.isfile(os.path.join(folder, "notes.rtf"))),
+        ("its comments and footnotes", os.path.isfile(os.path.join(folder, "content.comments"))),
+    ) if uuid_str and there]
+    if lost:
+        cfg.setdefault("left_out", []).append(f"{title}: {' and '.join(lost)}")
+    raw = b""
+    if uuid_str and os.path.isfile(os.path.join(folder, "content.rtf")):
+        with open(os.path.join(folder, "content.rtf"), "rb") as fh:
+            raw = fh.read()
+    for words, sign in (("bold or italic words", rb"\\[bi](?![a-z0-9])"), ("pictures", rb"\\pict(?![a-z])"),
+                        ("numbers and signs of lists", rb"\\listtext(?![a-z])"), ("tables", rb"\\trowd(?![a-z])")):
+        if re.search(sign, raw):
+            cfg.setdefault("looks", {}).setdefault(words, []).append(title)
+
     # Only include this item if it has content or is a structural container
+    if not content.strip() and "synopsis" in metadata:
+        cfg.setdefault("left_out", []).append(f'{title}: {metadata["synopsis"]}')
+    elif not content.strip() and doc_type != "folder" and binder_item.find("Children") is None:
+        if item_type_raw == "text":
+            cfg["empty"] = cfg.get("empty", 0) + 1
+        else:
+            cfg.setdefault("left_out", []).append(f"{title} ({binder_item.get('Type')})")
     if content.strip() or doc_type in container_types_lower or doc_type == "folder":
         items.append(doc)
 
@@ -346,43 +362,40 @@ def parse_scrivx(scrivx_path: str, data_dir: str, cfg: dict) -> list:
     """
     Parse the .scrivx XML file and return a flat ordered list of document dicts.
 
-    Only items under the Draft/Manuscript binder section are included (the
-    "Draft" folder is the Scrivener compile root). Falls back to the full
-    binder if no Draft section is found.
+    All folders are included but Research and Trash.
     """
     tree = ET.parse(scrivx_path)
     root = tree.getroot()
+    # A document only has the number of its label and status. The names are in a list.
+    for settings, entry, used in (("LabelSettings", "Label", "LabelID"), ("StatusSettings", "Status", "StatusID")):
+        names = {item.get("ID"): (item.text or "").strip() for item in root.findall(f"{settings}//{entry}")}
+        for element in root.iter(used):
+            number = (element.text or "").strip()
+            element.text = "" if number == "-1" else names.get(number, number)
 
     # Locate the Binder element
     binder = root.find("Binder")
     if binder is None:
         raise ValueError(f"No <Binder> element found in {scrivx_path}")
 
-    # Find the Draft/Manuscript folder — Scrivener uses the first folder
-    # whose Title is "Draft" or "Manuscript" (localised projects may differ).
-    draft_item = None
-    for item in binder.findall("BinderItem"):
-        title_el = item.find("Title")
-        title_text = (title_el.text or "").strip().lower() if title_el is not None else ""
-        item_type = item.get("Type", "").lower()
-        if item_type == "rootfolder" or title_text in ("draft", "manuscript"):
-            draft_item = item
-            break
-
-    # If no explicit Draft root found, use the entire binder
-    if draft_item is None:
-        all_items: list = []
-        for item in binder.findall("BinderItem"):
-            all_items.extend(walk_binder(item, data_dir, cfg, depth=0))
-        return all_items
-
-    # Walk only the Draft section's children
+    # Many writers keep whole books beside the Draft folder, so every folder counts.
+    # Research and Trash stay out, and the import names them.
+    skipped = {"trashfolder"} if cfg.get("include_research") else {"trashfolder", "researchfolder"}
     docs: list = []
-    children_el = draft_item.find("Children")
-    if children_el is not None:
-        for child in children_el.findall("BinderItem"):
-            docs.extend(walk_binder(child, data_dir, cfg, depth=0))
-
+    for item in binder.findall("BinderItem"):
+        kind = item.get("Type", "").lower()
+        if kind in skipped:
+            count = sum(bool(read_document_content(data_dir, inner.get("UUID") or inner.get("ID", "")).strip())
+                        for inner in item.iter("BinderItem"))
+            if count:
+                name = (item.findtext("Title") or "without a name").strip()
+                cfg.setdefault("left_out", []).append(f"the folder {name} ({count} texts)")
+        elif kind in ("draftfolder", "rootfolder"):
+            # The Draft folder is the book itself. It is a chapter only when it holds text.
+            found = walk_binder(item, data_dir, cfg, depth=-1)
+            docs.extend(found if found and found[0]["content"].strip() else found[1:])
+        else:
+            docs.extend(walk_binder(item, data_dir, cfg, depth=0))
     return docs
 
 
@@ -421,7 +434,12 @@ def flatten_for_writer(docs: list) -> list:
     """
     result = []
     for doc in docs:
+        fields = {name: doc[key] for name, key in (
+            ("summary", "summary"), ("label", "scrivener_label"), ("status", "scrivener_status"))
+            if doc.get(key)}
         item = {
+            "start": doc["start"],
+            "fields": careful_yaml.dump(fields),
             "title": doc.get("title", "Untitled"),
             "type": doc.get("type", "chapter"),
             "content": doc.get("content", ""),
@@ -429,14 +447,6 @@ def flatten_for_writer(docs: list) -> list:
         }
         if doc.get("tags"):
             item["tags"] = doc["tags"]
-        if doc.get("summary"):
-            item["summary"] = doc["summary"]
-        if doc.get("scrivener_label"):
-            item["scrivener_label"] = doc["scrivener_label"]
-        if doc.get("scrivener_status"):
-            item["scrivener_status"] = doc["scrivener_status"]
-        if "compile" in doc:
-            item["compile"] = doc["compile"]
         result.append(item)
     return result
 
@@ -511,6 +521,18 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "message": f"Read {total_chars} characters across {len(docs)} documents",
     })
 
+    if not docs:
+        raise ValueError(f"No document with text was found in {source}. Nothing was written.")
+    if cfg.get("empty"):
+        cfg.setdefault("left_out", []).append(f"documents without text ({cfg['empty']})")
+    if cfg.get("left_out"):
+        emit(left_out(cfg["left_out"]))
+    if cfg.get("looks"):
+        emit({"event": "warning", "message": "The words are imported, but not how they looked: "
+              + "; ".join(f"{words} in {len(titles)} texts" for words, titles in cfg["looks"].items())})
+    for position, doc in enumerate(docs):
+        doc["start"] = position
+
     # --- Classify documents ---
     special_sections, chapters = classify_docs(docs, cfg)
 
@@ -550,6 +572,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "total_words": total_words,
         "output_dir": output_dir,
     }
+    if writer_result.get("copies"):
+        result["copies"] = writer_result["copies"]
     emit(result)
     return result
 

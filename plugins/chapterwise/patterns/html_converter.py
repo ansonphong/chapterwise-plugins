@@ -44,10 +44,11 @@ from bs4 import BeautifulSoup
 # ---------------------------------------------------------------------------
 
 CONFIG = {
-    "chapter_pattern": r"^Chapter\s+\d+",
+    "chapter_pattern": "",
     "heading_level": "h1",
     "strip_navigation": True,
-    "strip_ads": True,
+    # Words of the book can look like an ad, for example in class="chapter-ad".
+    "strip_ads": False,
     "extract_images": True,
     "output_format": "markdown",
     "structure": "flat",
@@ -58,6 +59,8 @@ CONFIG = {
 # ---------------------------------------------------------------------------
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(script_dir, "common"))
+from chapter_text import by_number, left_out, missing, read_text  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -125,14 +128,8 @@ def run_common(script_name: str, input_data: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 # CSS selectors / tag+attribute patterns for elements to remove
-NAV_SELECTORS = [
-    "nav", "header", "footer",
-    "[role='navigation']", "[role='banner']", "[role='contentinfo']",
-    ".nav", ".navigation", ".navbar", ".menu", ".breadcrumb", ".breadcrumbs",
-    ".site-header", ".site-footer", ".page-header", ".page-footer",
-    "#nav", "#navigation", "#navbar", "#menu", "#header", "#footer",
-    "#site-header", "#site-footer",
-]
+# A <header> or <footer> can hold the title or the last words of a chapter, so they stay.
+NAV_SELECTORS = ["nav", "[role='navigation']"]
 
 AD_SELECTORS = [
     ".ad", ".ads", ".advert", ".advertisement", ".advertising",
@@ -158,7 +155,7 @@ def strip_noise(soup: BeautifulSoup, strip_navigation: bool, strip_ads: bool) ->
             el.decompose()
 
     # Also strip <script> and <style> blocks regardless of settings
-    for tag in soup(["script", "style", "noscript", "iframe"]):
+    for tag in soup(["script", "style", "iframe"]):
         tag.decompose()
 
 
@@ -219,10 +216,18 @@ def node_to_markdown(node, extract_images: bool = True) -> str:
     if tag in ("ul", "ol"):
         items = []
         ordered = tag == "ol"
-        for idx, li in enumerate(node.find_all("li", recursive=False), start=1):
-            li_md = "".join(node_to_markdown(c, extract_images) for c in li.children).strip()
-            prefix = f"{idx}." if ordered else "-"
-            items.append(f"{prefix} {li_md}")
+        for item in node.children:
+            if getattr(item, "name", None) == "li":
+                text = "".join(node_to_markdown(c, extract_images) for c in item.children).strip()
+            else:
+                text = node_to_markdown(item, extract_images).strip()
+            if not text:
+                continue
+            # Old editors put a list inside a list straight between its lines.
+            if getattr(item, "name", None) in ("ul", "ol"):
+                items.append("\n".join("  " + line for line in text.splitlines()))
+            else:
+                items.append(f"{sum(line[0] != ' ' for line in items) + 1}. {text}" if ordered else f"- {text}")
         return "\n\n" + "\n".join(items) + "\n\n" if items else ""
 
     if tag == "li":
@@ -315,51 +320,42 @@ def split_by_headings(soup: BeautifulSoup, heading_level: str, cfg: dict) -> lis
     """
     Split the parsed HTML into chapters by the specified heading level.
 
-    Returns a list of dicts with keys: title, html_content
+    With a chapter_pattern, only headings that match begin a chapter. The others stay
+    in the text. Text before the first chapter gets a chapter of its own.
+
+    Returns a list of dicts with keys: title, markdown
     """
-    headings = soup.find_all(heading_level)
-    if not headings:
-        # No matching headings found — treat entire body as one chapter
-        return [{"title": "Document", "html_content": str(soup)}]
+    pattern = cfg.get("chapter_pattern") or ""
+    titles = []
+    for heading in soup.find_all(heading_level):
+        title = " ".join(heading.get_text(separator=" ").split())
+        if title and (not pattern or re.search(pattern, title, re.IGNORECASE)):
+            heading.replace_with(soup.new_string(f"\n\nCHAPTERWISECUTSHERE{len(titles)}.\n\n"))
+            titles.append(title)
 
-    chapters = []
-    chapter_pattern = cfg.get("chapter_pattern", "")
-    pattern_re = re.compile(chapter_pattern, re.IGNORECASE) if chapter_pattern else None
+    front, *texts = re.split(r"CHAPTERWISECUTSHERE\d+\.", _body_to_markdown(soup, cfg))
+    chapters = [{"title": title, "markdown": text} for title, text in zip(titles, texts)]
+    if front.strip() or not chapters:
+        name = "(preamble)" if chapters else "Document"
+        chapters.insert(0, {"title": name, "markdown": front, "type": "section" if titles else "chapter"})
+    return chapters
 
-    for i, heading in enumerate(headings):
-        title = heading.get_text(separator=" ").strip()
 
-        # If a chapter_pattern is set, skip headings that don't match
-        if pattern_re and not pattern_re.search(title):
-            continue
-
-        # Collect all sibling nodes between this heading and the next
-        content_nodes = []
-        node = heading.next_sibling
-        next_heading = headings[i + 1] if i + 1 < len(headings) else None
-
-        while node is not None:
-            if next_heading and node == next_heading:
-                break
-            if hasattr(node, "name") and node.name == heading_level:
-                break
-            content_nodes.append(str(node))
-            node = node.next_sibling
-
-        html_content = "".join(content_nodes)
-        chapters.append({"title": title, "html_content": html_content})
-
-    return chapters if chapters else [{"title": "Document", "html_content": str(soup)}]
+def _body_to_markdown(soup: BeautifulSoup, cfg: dict) -> str:
+    # Browsers also show what stands after </body>, so all but the head counts.
+    for head in soup.find_all(["head", "title"]):
+        head.decompose()
+    return node_to_markdown(soup, cfg.get("extract_images", True))
 
 
 def split_single_html(html: str, cfg: dict) -> list:
     """
     Parse a single HTML file and split it into chapter dicts.
 
-    Returns a list of dicts: {title, html_content}
+    Returns a list of dicts: {title, markdown}
     """
     soup = BeautifulSoup(html, "html.parser")
-    strip_noise(soup, cfg.get("strip_navigation", True), cfg.get("strip_ads", True))
+    strip_noise(soup, cfg.get("strip_navigation", True), cfg.get("strip_ads", False))
 
     preferred_level = cfg.get("heading_level", "h1")
     actual_level = detect_heading_level(soup, preferred_level)
@@ -372,19 +368,6 @@ def split_single_html(html: str, cfg: dict) -> list:
 # Source handling — single file vs. folder
 # ---------------------------------------------------------------------------
 
-def read_html_file(path: str) -> str:
-    """Read an HTML file with encoding detection."""
-    encodings = ["utf-8-sig", "utf-8", "latin-1", "cp1252"]
-    for enc in encodings:
-        try:
-            with open(path, "r", encoding=enc) as fh:
-                return fh.read()
-        except (UnicodeDecodeError, LookupError):
-            continue
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return fh.read()
-
-
 def collect_html_files(source: str) -> list:
     """
     If source is a single file, return [source].
@@ -393,11 +376,9 @@ def collect_html_files(source: str) -> list:
     if os.path.isfile(source):
         return [source]
     if os.path.isdir(source):
-        files = []
-        for entry in sorted(os.listdir(source)):
-            if entry.lower().endswith((".html", ".htm")):
-                files.append(os.path.join(source, entry))
-        return files
+        files = [os.path.join(folder, name) for folder, _, names in os.walk(source) for name in names
+                 if name.lower().endswith((".html", ".htm", ".xhtml"))]
+        return sorted(files, key=lambda path: by_number(os.path.relpath(path, source)))
     raise FileNotFoundError(f"Source not found: {source}")
 
 
@@ -408,12 +389,7 @@ def collect_html_files(source: str) -> list:
 def html_chapter_to_codex(html_chapter: dict, cfg: dict) -> dict:
     """Convert an HTML chapter dict to a codex_writer-compatible chapter dict."""
     title = html_chapter.get("title", "Untitled")
-    html_content = html_chapter.get("html_content", "")
-
-    # Convert HTML fragment to Markdown
-    fragment_soup = BeautifulSoup(html_content, "html.parser")
-    md = node_to_markdown(fragment_soup, cfg.get("extract_images", True))
-    md = re.sub(r"\n{3,}", "\n\n", md).strip()
+    md = re.sub(r"\n{3,}", "\n\n", html_chapter["markdown"]).strip()
 
     # Infer type from title
     title_lower = title.lower()
@@ -422,7 +398,7 @@ def html_chapter_to_codex(html_chapter: dict, cfg: dict) -> dict:
     elif "epilogue" in title_lower:
         doc_type = "epilogue"
     else:
-        doc_type = "chapter"
+        doc_type = html_chapter.get("type", "chapter")
 
     return {
         "title": title,
@@ -468,26 +444,31 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     # --- Steps 2–5: Parse and convert ---
     emit({"event": "progress", "step": 2, "message": "Parsing HTML and detecting structure"})
 
-    all_html_chapters = []
+    all_html_chapters, pieces = [], []
 
     if is_multi_file:
         # Multi-file: each file is treated as one chapter (named by its <title> or filename)
         for html_file in html_files:
-            html = read_html_file(html_file)
+            html = read_text(html_file)
             soup = BeautifulSoup(html, "html.parser")
-            strip_noise(soup, cfg.get("strip_navigation", True), cfg.get("strip_ads", True))
+            strip_noise(soup, cfg.get("strip_navigation", True), cfg.get("strip_ads", False))
+            pieces += [str(piece) for piece in (soup.body or soup).strings]
 
             # Use <title> tag or filename as chapter title
             title_tag = soup.find("title")
             file_stem = os.path.splitext(os.path.basename(html_file))[0]
             title = title_tag.get_text().strip() if title_tag else file_stem
 
-            body = soup.body or soup
-            all_html_chapters.append({"title": title, "html_content": str(body)})
+            all_html_chapters.append({"title": title, "markdown": _body_to_markdown(soup, cfg)})
     else:
         # Single file: split by heading hierarchy
-        html = read_html_file(html_files[0])
+        html = read_text(html_files[0])
         all_html_chapters = split_single_html(html, cfg)
+        soup = BeautifulSoup(html, "html.parser")
+        strip_noise(soup, cfg.get("strip_navigation", True), cfg.get("strip_ads", False))
+        for head in soup.find_all(["head", "title"]):
+            head.decompose()
+        pieces = [str(piece) for piece in soup.strings]
 
     emit({
         "event": "progress",
@@ -500,8 +481,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
     special_sections = []
     special_types = {"prologue", "epilogue"}
 
-    for html_ch in all_html_chapters:
-        codex_ch = html_chapter_to_codex(html_ch, cfg)
+    for position, html_ch in enumerate(all_html_chapters):
+        codex_ch = {**html_chapter_to_codex(html_ch, cfg), "start": position}
         if codex_ch["type"] in special_types:
             special_sections.append(codex_ch)
         else:
@@ -512,6 +493,10 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "step": 3,
         "message": f"Converted {len(chapters)} chapter(s) and {len(special_sections)} special section(s)",
     })
+
+    lost = missing(pieces, chapters + special_sections)
+    if lost:
+        emit(left_out(lost))
 
     # Derive project title
     if os.path.isfile(source):
@@ -548,6 +533,8 @@ def convert(source: str, output_dir: str, config: dict) -> dict:
         "total_words": total_words,
         "output_dir": output_dir,
     }
+    if writer_result.get("copies"):
+        result["copies"] = writer_result["copies"]
     emit(result)
     return result
 

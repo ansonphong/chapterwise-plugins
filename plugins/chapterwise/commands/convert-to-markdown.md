@@ -42,9 +42,6 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py story.codex.yaml --to-ma
 # Specify output file
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py story.codex.yaml --to-markdown -o output.md
 
-# Delete original codex after conversion
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py story.codex.yaml --to-markdown --delete-original
-
 # Verbose output
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/convert_format.py story.codex.yaml --to-markdown -v
 ```
@@ -148,7 +145,7 @@ Alice is a brave young woman...
 | File not found | "File not found: {path}" |
 | Invalid codex format | "Cannot parse {path} — check for YAML/JSON syntax errors." |
 | Children present (data loss warning) | "Warning: {N} children will not be included in markdown output." |
-| Output file already exists | "Output file already exists: {output_path} — overwrite? (y/n)" |
+| Output file already exists | "{output_path} is there already. Nothing was changed." Use another name with `-o`. |
 | Missing PyYAML dependency | "Missing PyYAML. Install with: `pip3 install pyyaml`" |
 
 ## Language Rules

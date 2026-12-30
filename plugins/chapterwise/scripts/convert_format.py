@@ -271,7 +271,7 @@ class CodexMarkdownConverter:
         return []
 
 
-def convert_to_markdown(input_path: str, output_path: Optional[str] = None, keep_original: bool = True) -> Tuple[bool, str, List[str]]:
+def convert_to_markdown(input_path: str, output_path: Optional[str] = None) -> Tuple[bool, str, List[str]]:
     """
     Convert a codex file to markdown.
 
@@ -318,23 +318,16 @@ def convert_to_markdown(input_path: str, output_path: Optional[str] = None, keep
 
     # Check if output exists
     if os.path.exists(output_path):
-        warnings.append(f"Output file will be overwritten: {output_path}")
+        return False, '', [f"{output_path} is there already. Nothing was changed."]
 
     # Write markdown
     with open(output_path, 'w', encoding='utf-8') as f:
         f.write(markdown)
 
-    # Delete original if requested
-    if not keep_original:
-        try:
-            os.remove(input_path)
-        except Exception as e:
-            warnings.append(f"Could not delete original file: {e}")
-
     return True, output_path, warnings
 
 
-def convert_to_codex(input_path: str, output_path: Optional[str] = None, output_format: str = 'yaml', keep_original: bool = True) -> Tuple[bool, str, List[str]]:
+def convert_to_codex(input_path: str, output_path: Optional[str] = None, output_format: str = 'yaml') -> Tuple[bool, str, List[str]]:
     """
     Convert a markdown file to codex.
 
@@ -366,7 +359,7 @@ def convert_to_codex(input_path: str, output_path: Optional[str] = None, output_
 
     # Check if output exists
     if os.path.exists(output_path):
-        warnings.append(f"Output file will be overwritten: {output_path}")
+        return False, '', [f"{output_path} is there already. Nothing was changed."]
 
     # Write codex file
     if output_format == 'json':
@@ -387,13 +380,6 @@ def convert_to_codex(input_path: str, output_path: Optional[str] = None, output_
 
         with open(output_path, 'w', encoding='utf-8') as f:
             yaml.dump(codex_data, f, Dumper=CodexDumper, default_flow_style=False, allow_unicode=True, sort_keys=False, width=120)
-
-    # Delete original if requested
-    if not keep_original:
-        try:
-            os.remove(input_path)
-        except Exception as e:
-            warnings.append(f"Could not delete original file: {e}")
 
     return True, output_path, warnings
 
@@ -416,9 +402,6 @@ Examples:
 
     # Specify output file
     python convert_format.py document.md --to-codex -o output.codex.yaml
-
-    # Delete original after conversion
-    python convert_format.py document.md --to-codex --delete-original
         """
     )
 
@@ -430,7 +413,6 @@ Examples:
 
     parser.add_argument('-o', '--output', help='Output file path (auto-generated if not specified)')
     parser.add_argument('--format', choices=['yaml', 'json'], default='yaml', help='Output format for codex (default: yaml)')
-    parser.add_argument('--delete-original', action='store_true', help='Delete original file after conversion')
     parser.add_argument('-v', '--verbose', action='store_true', help='Verbose output')
 
     args = parser.parse_args()
@@ -441,22 +423,19 @@ Examples:
         logging.basicConfig(level=logging.INFO)
 
     input_path = args.input
-    keep_original = not args.delete_original
 
     if args.to_codex:
         print(f"Converting to Codex: {input_path}")
         success, output_path, warnings = convert_to_codex(
             input_path,
             args.output,
-            args.format,
-            keep_original
+            args.format
         )
     else:  # args.to_markdown
         print(f"Converting to Markdown: {input_path}")
         success, output_path, warnings = convert_to_markdown(
             input_path,
-            args.output,
-            keep_original
+            args.output
         )
 
     # Show warnings
@@ -465,8 +444,6 @@ Examples:
 
     if success:
         print(f"  Output: {output_path}")
-        if not keep_original:
-            print(f"  Deleted original file")
         sys.exit(0)
     else:
         print(f"  Failed: {warnings[0] if warnings else 'Unknown error'}")
